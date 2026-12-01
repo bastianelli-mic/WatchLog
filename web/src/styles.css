@@ -729,6 +729,11 @@ th {
   border-color: var(--ink-2);
 }
 
+/* Il pulsante Copia cambia in «✓ Copiato»: larghezza fissa per non spostare colonna e intestazione. */
+.row-actions .copy {
+  min-width: 80px;
+}
+
 .viewings .actions {
   padding-left: 4px;
   padding-right: 4px;
@@ -840,4 +845,17 @@ th {
   td {
     padding: 8px 6px;
   }
+}
+
+/* Solo per i lettori di schermo (annunci `aria-live`). */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
