@@ -358,6 +358,126 @@ def series_group_extras(
     return SeriesGroupExtras(users, most_watched, seen_by_all)
 
 
+def compute_all_stats(
+    db: Database,
+    user: str | None = None,
+    top_n: int = TOP_N,
+    since: date | None = None,
+    until: date | None = None,
+) -> Stats:
+    """Film e serie sommati in un'unica vista (`tipo=tutto`). Stessi filtri delle statistiche separate."""
+    film = compute_stats(db, user, top_n, since, until)
+    series = compute_series_stats(db, user, top_n, since, until)
+    rated = film.rated_viewings + series.rated_viewings
+    average = None
+    if rated:
+        film_total = (film.average_rating or 0.0) * film.rated_viewings
+        series_total = (series.average_rating or 0.0) * series.rated_viewings
+        average = (film_total + series_total) / rated
+    return Stats(
+        viewings=film.viewings + series.episodes,
+        distinct_films=film.distinct_films + series.distinct_series,
+        rewatches=film.rewatches + series.rewatches,
+        runtime_minutes=film.runtime_minutes + series.runtime_minutes,
+        viewings_without_runtime=film.viewings_without_runtime + series.viewings_without_runtime,
+        average_rating=average,
+        rated_viewings=rated,
+        top_genres=_merge_pairs(film.top_genres, series.top_genres, top_n),
+        top_directors=_merge_pairs(film.top_directors, series.top_creators, top_n),
+        decades=_merge_decades(film.decades, series.decades),
+        per_month=_merge_months(film.per_month, series.per_month),
+        most_rewatched=film.most_rewatched,
+        average_runtime_minutes=film.average_runtime_minutes,
+        longest_film=film.longest_film,
+        shortest_film=film.shortest_film,
+        longest_streak=_combined_streak(db, user, since, until),
+        weekdays=[f + s for f, s in zip(film.weekdays, series.weekdays)],
+        busiest_days=_merge_pairs(film.busiest_days, series.busiest_days, top_n),
+        records=_combined_records(db, user, since, until),
+    )
+
+
+def all_group_extras(
+    db: Database, top_n: int = TOP_N, since: date | None = None, until: date | None = None
+) -> GroupExtras:
+    """Classifiche di film e serie sommate: utenti, titoli più visti e visti da tutti."""
+    films = group_extras(db, top_n, since, until)
+    series = series_group_extras(db, top_n, since, until)
+    users: dict[str, UserTotals] = {}
+    for row in films.users:
+        users[row.name] = UserTotals(row.name, row.viewings, row.runtime_minutes)
+    for row in series.users:
+        previous = users.get(row.name)
+        users[row.name] = (
+            UserTotals(row.name, row.episodes, row.runtime_minutes)
+            if previous is None
+            else UserTotals(row.name, previous.viewings + row.episodes, previous.runtime_minutes + row.runtime_minutes)
+        )
+    watched: dict[str, FilmCount] = {}
+    for row in films.most_watched:
+        watched[row.title] = FilmCount(row.title, row.views, row.viewers)
+    for row in series.most_watched:
+        previous = watched.get(row.title)
+        watched[row.title] = (
+            FilmCount(row.title, row.episodes, row.viewers)
+            if previous is None
+            else FilmCount(row.title, previous.views + row.episodes, previous.viewers + row.viewers)
+        )
+    return GroupExtras(
+        users=sorted(users.values(), key=lambda row: (-row.viewings, row.name)),
+        most_watched=sorted(watched.values(), key=lambda row: (-row.views, row.title))[:top_n],
+        seen_by_all=sorted(set(films.seen_by_all) | set(series.seen_by_all)),
+    )
+
+
+def _combined_days(db: Database, user: str | None, since: date | None, until: date | None) -> list[tuple[date, int]]:
+    """I giorni con il numero di visioni (film + episodi), sommati per data."""
+    where, params = viewing_filters(user, since, until)
+    counts: dict[date, int] = {}
+    for base in (_BASE, _SERIES_BASE):
+        for row in db.query(f"SELECT v.watched_on AS day, COUNT(*) AS n {base} {_LIVE}{where} GROUP BY day", params):
+            day = date.fromisoformat(row["day"])
+            counts[day] = counts.get(day, 0) + row["n"]
+    return sorted(counts.items())
+
+
+def _combined_records(db: Database, user: str | None, since: date | None, until: date | None) -> list[Record]:
+    return _records_from_days(_combined_days(db, user, since, until))
+
+
+def _combined_streak(db: Database, user: str | None, since: date | None, until: date | None) -> Streak | None:
+    where, params = viewing_filters(user, since, until)
+    days: set[date] = set()
+    for base in (_BASE, _SERIES_BASE):
+        for row in db.query(f"SELECT DISTINCT v.watched_on AS day {base} {_LIVE}{where} ORDER BY day", params):
+            days.add(date.fromisoformat(row["day"]))
+    return _streak_from_days(sorted(days))
+
+
+def _merge_pairs(left: list[tuple[str, int]], right: list[tuple[str, int]], limit: int) -> list[tuple[str, int]]:
+    totals: dict[str, int] = {}
+    for label, count in [*left, *right]:
+        totals[label] = totals.get(label, 0) + count
+    return sorted(totals.items(), key=lambda item: (-item[1], item[0]))[:limit]
+
+
+def _merge_decades(left: list[tuple[int, int]], right: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    totals: dict[int, int] = {}
+    for decade, count in [*left, *right]:
+        totals[decade] = totals.get(decade, 0) + count
+    return sorted(totals.items())
+
+
+def _merge_months(
+    left: list[tuple[str, int, int]], right: list[tuple[str, int, int]]
+) -> list[tuple[str, int, int]]:
+    totals: dict[str, tuple[int, int]] = {}
+    for month, count, minutes in [*left, *right]:
+        previous = totals.get(month, (0, 0))
+        totals[month] = (previous[0] + count, previous[1] + minutes)
+    return [(month, count, minutes) for month, (count, minutes) in sorted(totals.items())]
+
+
 def viewing_filters(user: str | None, since: date | None, until: date | None) -> tuple[str, dict]:
     clauses, params = [], {}
     if user is not None:
@@ -403,6 +523,10 @@ def _records(db: Database, where: str, params: dict, base: str = _BASE) -> list[
         (date.fromisoformat(row["day"]), row["n"])
         for row in db.query(f"SELECT v.watched_on AS day, COUNT(*) AS n {base} {_LIVE}{where} GROUP BY day", params)
     ]
+    return _records_from_days(days)
+
+
+def _records_from_days(days: list[tuple[date, int]]) -> list[Record]:
     spans = {
         "giorno": lambda day: (day, day),
         "settimana": lambda day: (day - timedelta(days=day.weekday()), day + timedelta(days=6 - day.weekday())),
@@ -425,6 +549,11 @@ def _longest_streak(db: Database, where: str, params: dict, base: str = _BASE) -
         date.fromisoformat(row["day"])
         for row in db.query(f"SELECT DISTINCT v.watched_on AS day {base} {_LIVE}{where} ORDER BY day", params)
     ]
+    return _streak_from_days(days)
+
+
+def _streak_from_days(days: list[date]) -> Streak | None:
+    """La serie più lunga di giorni di calendario consecutivi, contando ogni giorno una sola volta."""
     best: tuple[int, date, date] | None = None
     run_start = previous = None
     for day in days:

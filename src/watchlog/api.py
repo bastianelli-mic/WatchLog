@@ -30,6 +30,8 @@ from watchlog.stats import (
     Streak,
     UnknownUser,
     UserTotals,
+    all_group_extras,
+    compute_all_stats,
     compute_series_stats,
     compute_stats,
     group_extras,
@@ -259,6 +261,15 @@ def create_app(
         if tipo not in ("film", "serie", "tutto"):
             raise HTTPException(422, "tipo deve essere film, serie o tutto")
         try:
+            if tipo == "tutto":
+                computed = compute_all_stats(db, user=user, since=since, until=until)
+                group = all_group_extras(db, since=since, until=until) if user is None else None
+                return StatsResponse(
+                    stats=_stats_out(computed),
+                    group=None if group is None else GroupOut(**vars(group)),
+                    series=None,
+                    series_group=None,
+                )
             computed = compute_stats(db, user=user, since=since, until=until) if tipo != "serie" else None
             series = compute_series_stats(db, user=user, since=since, until=until) if tipo != "film" else None
         except UnknownUser as error:

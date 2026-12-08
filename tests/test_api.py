@@ -82,6 +82,43 @@ def series_write_api(series_db_path):
     return TestClient(create_app(series_db_path, client_factory=lambda: fake)), fake
 
 
+@pytest.fixture
+def all_db_path(tmp_path):
+    """Un database con un film e un episodio di serie, per le statistiche combinate."""
+    path = tmp_path / "all.sqlite"
+    db = Database.open(path)
+    db.sync_users([UserConfig("mario", "Mario Rossi", "111"), UserConfig("franco", "Franco Rossi", "222")])
+    db.save_movie(MovieDetails(1, "Heat", "Heat", 1995, 170, ((28, "Azione"),), ((488, "Michael Mann"),)))
+    db.add_viewing(
+        user_id=db.user_id_by_whatsapp("Mario Rossi"),
+        tmdb_id=1,
+        watched_on=date(2026, 7, 5),
+        watched_on_source="body",
+        rating=4.0,
+        sent_at=datetime(2026, 8, 2),
+        source_ref="m1",
+    )
+    db.save_series(SeriesDetails(10, "Breaking Bad", "Breaking Bad", 2008, ((18, "Drammatico"),), ((66633, "Vince Gilligan"),)))
+    episode = db.save_episode(10, 1, 1, 47)
+    db.add_episode_viewing(
+        user_id=db.user_id_by_whatsapp("Mario Rossi"),
+        episode_id=episode,
+        watched_on=date(2026, 7, 6),
+        watched_on_source="body",
+        rating=3.5,
+        sent_at=datetime(2026, 8, 2),
+        source_ref="e1",
+    )
+    db.commit()
+    db.close()
+    return path
+
+
+@pytest.fixture
+def all_client(all_db_path):
+    return TestClient(create_app(all_db_path))
+
+
 class TestUsers:
     def test_lists_the_names_in_alphabetical_order(self, client):
         response = client.get("/api/users")
@@ -184,14 +221,41 @@ class TestSeriesStats:
         assert body["series"] is None
         assert body["stats"]["viewings"] == 0
 
-    def test_tutto_returns_both(self, series_client):
+    def test_tutto_returns_films_and_series_combined(self, series_client):
         body = series_client.get("/api/stats").json()
 
-        assert body["stats"]["viewings"] == 0
-        assert body["series"]["episodes"] == 3
+        assert body["series"] is None
+        assert body["series_group"] is None
+        assert body["stats"]["viewings"] == 3  # 0 film + 3 episodi
+        assert body["stats"]["runtime_minutes"] == 47 + 48 + 47
+        assert body["stats"]["distinct_films"] == 1  # una sola serie
+        assert body["group"]["users"] == [
+            {"name": "mario", "viewings": 2, "runtime_minutes": 95},
+            {"name": "franco", "viewings": 1, "runtime_minutes": 47},
+        ]
 
     def test_invalid_tipo_is_rejected(self, series_client):
         assert series_client.get("/api/stats", params={"tipo": "boh"}).status_code == 422
+
+
+class TestAllStats:
+    def test_tutto_sums_films_and_series(self, all_client):
+        body = all_client.get("/api/stats").json()
+
+        assert body["series"] is None
+        assert body["stats"]["viewings"] == 2  # 1 film + 1 episodio
+        assert body["stats"]["runtime_minutes"] == 170 + 47
+        assert body["stats"]["distinct_films"] == 2  # un film + una serie
+        assert body["stats"]["top_genres"] == [
+            {"name": "Azione", "count": 1},
+            {"name": "Drammatico", "count": 1},
+        ]
+        # il film (5/7) e l'episodio (6/7) fanno una serie di due giorni consecutivi
+        assert body["stats"]["longest_streak"] == {"days": 2, "start": "2026-07-05", "end": "2026-07-06"}
+
+    def test_film_and_serie_keep_the_separate_views(self, all_client):
+        assert all_client.get("/api/stats", params={"tipo": "film"}).json()["series"] is None
+        assert all_client.get("/api/stats", params={"tipo": "serie"}).json()["stats"] is None
 
 
 class TestSeriesViewings:

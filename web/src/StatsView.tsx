@@ -49,9 +49,9 @@ export function StatsView({ user, range, tipo }: { user: string; range: Range; t
                     }))}
                   />
                 </Card>
-                <Card title="Film più visti">
+                <Card title="Più visti">
                   <BarList
-                    title="Film più visti"
+                    title="Più visti"
                     items={group.most_watched.map((row) => ({
                       key: row.title,
                       label: row.title,
@@ -65,8 +65,8 @@ export function StatsView({ user, range, tipo }: { user: string; range: Range; t
             <Card title="Generi">
               <BarList title="Generi" items={stats.top_genres.map(named)} />
             </Card>
-            <Card title="Registi">
-              <BarList title="Registi" items={stats.top_directors.map(named)} />
+            <Card title="Registi e creatori">
+              <BarList title="Registi e creatori" items={stats.top_directors.map(named)} />
             </Card>
             <Card title="Giorni della settimana">
               <WeekdayChart weekdays={stats.weekdays} />
@@ -256,7 +256,7 @@ function Tiles({ stats }: { stats: Stats }) {
   const streak = stats.longest_streak;
   return (
     <div className="tiles">
-      <Tile label="Visioni" value={formatNumber(stats.viewings)} detail={`${formatNumber(stats.distinct_films)} film diversi`} />
+      <Tile label="Visioni" value={formatNumber(stats.viewings)} detail={`${formatNumber(stats.distinct_films)} titoli diversi`} />
       <Tile
         label="Tempo totale"
         value={formatDuration(stats.runtime_minutes)}
