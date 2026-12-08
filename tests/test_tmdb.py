@@ -186,3 +186,134 @@ class TestDetails:
         response = {**DETAILS_RESPONSE, "runtime": 0}
 
         assert TmdbClient(lambda path, params: response).details(7).runtime_minutes is None
+
+
+TV_IT_RESPONSE = {
+    "results": [
+        {
+            "id": 1396,
+            "name": "Breaking Bad",
+            "original_name": "Breaking Bad",
+            "first_air_date": "2008-01-20",
+            "popularity": 80.0,
+        }
+    ]
+}
+TV_EN_RESPONSE = {
+    "results": [
+        {
+            "id": 1396,
+            "name": "Breaking Bad",
+            "original_name": "Breaking Bad",
+            "first_air_date": "2008-01-20",
+            "popularity": 80.0,
+        },
+        {"id": 9999, "name": "Senza data", "original_name": "No Date", "first_air_date": "", "popularity": 0.1},
+    ]
+}
+
+
+class FakeTvFetch:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, path, params):
+        self.calls.append((path, params))
+        return TV_IT_RESPONSE if params["language"] == "it-IT" else TV_EN_RESPONSE
+
+
+class TestSearchTv:
+    def test_searches_tv_in_both_languages(self):
+        fetch = FakeTvFetch()
+
+        TmdbClient(fetch).search_tv("Breaking Bad")
+
+        assert [(path, p["language"]) for path, p in fetch.calls] == [
+            ("/search/tv", "it-IT"),
+            ("/search/tv", "en-US"),
+        ]
+
+    def test_series_is_merged_keeping_titles_and_first_air_year(self):
+        candidates = {c.tmdb_id: c for c in TmdbClient(FakeTvFetch()).search_tv("Breaking Bad")}
+
+        assert candidates[1396] == Candidate(
+            tmdb_id=1396,
+            title_it="Breaking Bad",
+            title_en="Breaking Bad",
+            original_title="Breaking Bad",
+            year=2008,
+            popularity=80.0,
+        )
+        assert set(candidates) == {1396, 9999}
+
+    def test_missing_first_air_date_gives_no_year(self):
+        candidates = {c.tmdb_id: c for c in TmdbClient(FakeTvFetch()).search_tv("Breaking Bad")}
+
+        assert candidates[9999].year is None
+
+
+SERIES_DETAILS_RESPONSE = {
+    "id": 1396,
+    "name": "Breaking Bad",
+    "original_name": "Breaking Bad",
+    "first_air_date": "2008-01-20",
+    "genres": [{"id": 18, "name": "Dramma"}, {"id": 80, "name": "Crime"}],
+    "created_by": [{"id": 66633, "name": "Vince Gilligan"}, {"id": 2, "name": "Qualcuno"}],
+}
+
+
+class TestSeriesDetails:
+    def test_series_details_are_requested_in_italian(self):
+        calls = []
+
+        def fetch(path, params):
+            calls.append((path, dict(params)))
+            return SERIES_DETAILS_RESPONSE
+
+        TmdbClient(fetch).series_details(1396)
+
+        assert calls == [("/tv/1396", {"language": "it-IT"})]
+
+    def test_year_genres_and_creators_are_extracted(self):
+        details = TmdbClient(lambda path, params: SERIES_DETAILS_RESPONSE).series_details(1396)
+
+        assert details == tmdb.SeriesDetails(
+            tmdb_id=1396,
+            title="Breaking Bad",
+            original_title="Breaking Bad",
+            year=2008,
+            genres=((18, "Dramma"), (80, "Crime")),
+            creators=((66633, "Vince Gilligan"), (2, "Qualcuno")),
+        )
+
+
+SEASON_RESPONSE = {
+    "episodes": [
+        {"episode_number": 1, "name": "Pilot", "runtime": 58},
+        {"episode_number": 2, "name": "Cat's in the Bag...", "runtime": 48},
+        {"episode_number": 3, "name": "...And the Bag's in the River", "runtime": 0},
+        {"episode_number": None, "name": "Speciale", "runtime": 30},
+    ]
+}
+
+
+class TestSeasonEpisodes:
+    def test_season_episodes_are_requested_with_the_season_number(self):
+        calls = []
+
+        def fetch(path, params):
+            calls.append((path, dict(params)))
+            return SEASON_RESPONSE
+
+        TmdbClient(fetch).season_episodes(1396, 2)
+
+        assert calls == [("/tv/1396/season/2", {"language": "it-IT"})]
+
+    def test_episodes_are_extracted_with_runtime_and_without_specials(self):
+        episodes = TmdbClient(lambda path, params: SEASON_RESPONSE).season_episodes(1396, 2)
+
+        assert episodes == [
+            tmdb.EpisodeDetails(episode_number=1, runtime_minutes=58),
+            tmdb.EpisodeDetails(episode_number=2, runtime_minutes=48),
+            tmdb.EpisodeDetails(episode_number=3, runtime_minutes=None),
+        ]

@@ -2,7 +2,7 @@ from datetime import date, datetime
 
 import pytest
 
-from watchlog.config import Corrections, UserConfig, load_corrections
+from watchlog.config import Corrections, SeriesCorrections, UserConfig, load_corrections
 from watchlog.db import Database
 from watchlog.importer import (
     apply_import,
@@ -12,7 +12,7 @@ from watchlog.importer import (
     render_import_report,
 )
 from watchlog.resolver import resolve
-from watchlog.tmdb import Candidate, MovieDetails, TmdbError
+from watchlog.tmdb import Candidate, EpisodeDetails, MovieDetails, SeriesDetails, TmdbError
 
 USERS = [UserConfig("mario", "Mario Rossi", None), UserConfig("franco", "Franco Rossi", "111")]
 
@@ -444,3 +444,225 @@ class TestPlanAndApply:
         assert "inseriti: 2" in text
         assert "Utenti non mappati" in text
         assert "Giuseppe Verdi: 1" in text
+
+
+SERIES_CHAT = (
+    "06/07/26, 00:45 - Mario Rossi: 05/07/2026 - Breaking Bad (2008) S02E05\n"
+    "06/07/26, 00:46 - Franco Rossi: 04/07/2026 - Breaking Bad (2008) S02E05 [4.5]\n"
+    "06/07/26, 00:47 - Giuseppe Verdi: 05/07/2026 - Breaking Bad (2008) S02E05\n"
+)
+
+
+def series(tmdb_id, title, year):
+    return SeriesDetails(tmdb_id, title, title, year, ((18, "Drammatico"),), ((1, "Creatore"),))
+
+
+class SeriesClient:
+    def __init__(self, found, info, episodes):
+        self.found = found  # titolo -> [Candidate]
+        self.info = info  # tmdb_id -> SeriesDetails
+        self.episodes = episodes  # (tmdb_id, stagione) -> {numero episodio: durata}
+        self.search_tv_calls = []
+        self.series_details_calls = []
+        self.season_calls = []
+
+    def search_tv(self, title):
+        self.search_tv_calls.append(title)
+        return self.found.get(title, [])
+
+    def series_details(self, tmdb_id):
+        self.series_details_calls.append(tmdb_id)
+        return self.info[tmdb_id]
+
+    def season_episodes(self, tmdb_id, season_number):
+        self.season_calls.append((tmdb_id, season_number))
+        return [EpisodeDetails(n, runtime) for n, runtime in sorted(self.episodes.get((tmdb_id, season_number), {}).items())]
+
+
+def make_series(tmp_path):
+    db = Database.open(tmp_path / "w.sqlite")
+    db.sync_users(USERS)
+    client = SeriesClient(
+        {"Breaking Bad": [candidate(1396, 2008, "Breaking Bad")]},
+        {1396: series(1396, "Breaking Bad", 2008)},
+        {(1396, 2): {5: 47}},
+    )
+    return db, client
+
+
+class TestSeriesImport:
+    def test_episodes_are_imported_with_season_episode_and_rating(self, tmp_path):
+        db, client = make_series(tmp_path)
+
+        report = import_chat(SERIES_CHAT, db, client, Corrections({}))
+
+        rows = sorted(
+            (v["user"], str(v["watched_on"]), v["rating"], v["season_number"], v["episode_number"])
+            for v in db.list_episode_viewings()
+        )
+        assert rows == [("franco", "2026-07-04", 4.5, 2, 5), ("mario", "2026-07-05", None, 2, 5)]
+        assert (report.entries, report.inserted, report.new_series) == (3, 2, 1)
+        assert db.list_viewings() == []
+
+    def test_series_details_and_season_are_fetched_once(self, tmp_path):
+        db, client = make_series(tmp_path)
+
+        import_chat(SERIES_CHAT, db, client, Corrections({}))
+
+        assert client.series_details_calls == [1396]
+        assert client.season_calls == [(1396, 2)]
+        assert client.search_tv_calls == ["Breaking Bad"]
+
+    def test_importing_series_twice_adds_nothing_and_does_not_call_tmdb_again(self, tmp_path):
+        db, client = make_series(tmp_path)
+        import_chat(SERIES_CHAT, db, client, Corrections({}))
+        searches = len(client.search_tv_calls)
+
+        report = import_chat(SERIES_CHAT, db, client, Corrections({}))
+
+        assert report.inserted == 0
+        assert report.duplicates == 2
+        assert len(db.list_episode_viewings()) == 2
+        assert len(client.search_tv_calls) == searches
+
+    def test_two_episodes_of_the_same_series_on_the_same_day_are_distinct(self, tmp_path):
+        db, client = make_series(tmp_path)
+        client.episodes[(1396, 2)] = {5: 47, 6: 48}
+        chat = (
+            "06/07/26, 00:45 - Mario Rossi: 05/07/2026 - Breaking Bad (2008) S02E05\n"
+            "06/07/26, 00:46 - Mario Rossi: 05/07/2026 - Breaking Bad (2008) S02E06\n"
+        )
+
+        report = import_chat(chat, db, client, Corrections({}))
+
+        assert report.inserted == 2
+        assert len(db.list_episode_viewings()) == 2
+
+    def test_same_episode_on_the_same_day_is_a_probable_duplicate(self, tmp_path):
+        db, client = make_series(tmp_path)
+        chat = (
+            "06/07/26, 00:45 - Mario Rossi: 05/07/2026 - Breaking Bad (2008) S02E05\n"
+            "06/07/26, 00:46 - Mario Rossi: 05/07/2026 - Breaking Bad (2008) S02E05\n"
+        )
+
+        report = import_chat(chat, db, client, Corrections({}))
+
+        assert (report.inserted, len(report.probable_duplicates)) == (1, 1)
+        assert len(db.list_episode_viewings()) == 1
+
+    def test_episode_not_in_the_season_is_reported(self, tmp_path):
+        db, client = make_series(tmp_path)
+        chat = "06/07/26, 00:45 - Mario Rossi: 05/07/2026 - Breaking Bad (2008) S02E99\n"
+
+        report = import_chat(chat, db, client, Corrections({}))
+
+        assert report.inserted == 0
+        assert [(e.line_no, e.season, e.episode) for e in report.missing_episodes] == [(1, 2, 99)]
+
+    def test_ambiguous_series_is_reported_and_not_imported(self, tmp_path):
+        db = Database.open(tmp_path / "w.sqlite")
+        db.sync_users(USERS)
+        client = SeriesClient({"Fargo": [candidate(1, 2014, "Fargo"), candidate(2, 2014, "Fargo")]}, {}, {})
+        chat = "06/07/26, 00:45 - Mario Rossi: 05/07/2026 - Fargo (2014) S01E01\n"
+
+        report = import_chat(chat, db, client, Corrections({}))
+
+        assert report.inserted == 0
+        assert [(r.title, r.status) for r in report.unresolved_series] == [("Fargo", "ambiguous")]
+        assert report.unresolved_series_viewings == 1
+
+    def test_series_correction_resolves_an_otherwise_ambiguous_series(self, tmp_path):
+        db = Database.open(tmp_path / "w.sqlite")
+        db.sync_users(USERS)
+        client = SeriesClient(
+            {"Fargo": [candidate(1, 2014, "Fargo"), candidate(2, 2014, "Fargo")]},
+            {2: series(2, "Fargo", 2014)},
+            {(2, 1): {1: 68}},
+        )
+        chat = "06/07/26, 00:45 - Mario Rossi: 05/07/2026 - Fargo (2014) S01E01\n"
+
+        report = import_chat(chat, db, client, Corrections({}), SeriesCorrections({("fargo", 2014): 2}))
+
+        assert report.inserted == 1
+        assert report.unresolved_series == []
+        assert client.search_tv_calls == []
+        assert client.series_details_calls == [2]
+
+
+class TestImportTipo:
+    def test_tipo_serie_flags_a_film_line_as_wrong_type(self, tmp_path):
+        db, client = make_series(tmp_path)
+        chat = SERIES_CHAT + "06/07/26, 00:48 - Mario Rossi: 05/07/2026 - Heat (1995)\n"
+
+        report = import_chat(chat, db, client, Corrections({}), tipo="serie")
+
+        assert report.inserted == 2
+        assert [(e.line_no, e.title) for e in report.wrong_type] == [(4, "Heat")]
+        assert db.list_viewings() == []
+
+    def test_tipo_film_flags_an_episode_line_as_wrong_type(self, tmp_path):
+        db, client = make(tmp_path)
+        chat = (
+            "06/07/26, 00:45 - Mario Rossi: 05/07/2026 - Heat (1995)\n"
+            "06/07/26, 00:46 - Mario Rossi: 05/07/2026 - Breaking Bad (2008) S02E05\n"
+        )
+
+        report = import_chat(chat, db, client, Corrections({}), tipo="film")
+
+        assert report.inserted == 1
+        assert [(e.line_no, e.title) for e in report.wrong_type] == [(2, "Breaking Bad")]
+        assert db.list_episode_viewings() == []
+
+    def test_tipo_tutto_imports_both(self, tmp_path):
+        db = Database.open(tmp_path / "w.sqlite")
+        db.sync_users(USERS)
+
+        class CombinedClient(SeriesClient):
+            def search(self, title):
+                return [candidate(949, 1995, "Heat")] if title == "Heat" else []
+
+            def details(self, tmdb_id):
+                return details(tmdb_id, "Heat", 1995)
+
+        client = CombinedClient(
+            {"Breaking Bad": [candidate(1396, 2008, "Breaking Bad")]},
+            {1396: series(1396, "Breaking Bad", 2008)},
+            {(1396, 2): {5: 47}},
+        )
+        chat = (
+            "06/07/26, 00:45 - Mario Rossi: 05/07/2026 - Heat (1995)\n"
+            "06/07/26, 00:46 - Mario Rossi: 05/07/2026 - Breaking Bad (2008) S02E05\n"
+        )
+
+        report = import_chat(chat, db, client, Corrections({}))
+
+        assert report.inserted == 2
+        assert report.wrong_type == []
+        assert len(db.list_viewings()) == 1
+        assert len(db.list_episode_viewings()) == 1
+
+    def test_unknown_tipo_is_rejected(self, tmp_path):
+        db, client = make(tmp_path)
+
+        with pytest.raises(ValueError, match="tipo"):
+            import_chat("", db, client, Corrections({}), tipo="boh")
+
+
+class TestSeriesReport:
+    def test_series_unresolved_uses_the_series_corrections_section(self, tmp_path):
+        db, client = make_series(tmp_path)
+        client.found["Breaking Bad"] = [candidate(1, 2008, "Breaking Bad"), candidate(2, 2008, "Breaking Bad")]
+
+        text = render_import_report(import_chat(SERIES_CHAT, db, client, Corrections({})), dry_run=False)
+
+        assert "Serie da risolvere" in text
+        assert "series_corrections:" in text
+
+    def test_episode_with_a_marker_in_the_report(self, tmp_path):
+        db, client = make_series(tmp_path)
+        chat = "06/07/26, 00:45 - Mario Rossi: 05/07/2026 - Breaking Bad (2008) S02E99\n"
+
+        text = render_import_report(import_chat(chat, db, client, Corrections({})), dry_run=False)
+
+        assert "Episodi non trovati su TMDB" in text
+        assert "Breaking Bad (2008) S02E99" in text

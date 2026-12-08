@@ -4,6 +4,8 @@ export interface EditableViewing {
   watched_on: string;
   title: string;
   year: number | null;
+  season: number | null;
+  episode: number | null;
 }
 
 export interface EditDraft {
@@ -11,9 +13,21 @@ export interface EditDraft {
   film: string;
 }
 
-/** Il film come si scrive in chat: `Titolo (anno)`, o solo il titolo se l'anno manca. */
+/** Il titolo come si scrive in chat: `Titolo (anno)`, con `SxxEyy` in più per gli episodi. */
 export function filmLabel(viewing: EditableViewing): string {
-  return viewing.year === null ? viewing.title : `${viewing.title} (${viewing.year})`;
+  const base = viewing.year === null ? viewing.title : `${viewing.title} (${viewing.year})`;
+  return viewing.season === null || viewing.episode === null
+    ? base
+    : `${base} S${pad(viewing.season)}E${pad(viewing.episode)}`;
+}
+
+/** True se il testo ha il marcatore di un episodio, come `Titolo (anno) S02E05`. */
+export function isEpisodeText(film: string): boolean {
+  return /\(\d{4}\)\s*S\d{1,2}E\d{1,3}\s*$/i.test(film.trim());
+}
+
+function pad(value: number): string {
+  return String(value).padStart(2, "0");
 }
 
 /** Solo i campi cambiati; `null` se non è cambiato nulla. Il film non viene risolto di nuovo se è uguale. */

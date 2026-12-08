@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { AddViewingView } from "./AddViewingView";
-import { useApi } from "./api";
+import { useApi, type Tipo } from "./api";
 import { formatDate } from "./format";
 import { ImportView } from "./ImportView";
 import { PERIODS, periodRange, type Period, type Range } from "./period";
@@ -9,6 +9,8 @@ import { ViewingsView } from "./ViewingsView";
 
 const GROUP = ""; // nessun utente: i dati di tutti
 const USER_KEY = "watchlog.user";
+const TIPI: Tipo[] = ["tutto", "film", "serie"];
+const TIPO_LABELS: Record<Tipo, string> = { tutto: "Tutto", film: "Film", serie: "Serie" };
 const PERIOD_LABELS: Record<Period | "intervallo", string> = {
   tutto: "Sempre",
   anno: "Anno",
@@ -30,6 +32,7 @@ export function App() {
   const users = useApi<string[]>(refresh ? `/api/users?r=${refresh}` : "/api/users");
   const [chosen, setChosen] = useState(() => readStored(USER_KEY) ?? GROUP);
   const [period, setPeriod] = useState<Period | "intervallo">("tutto");
+  const [tipo, setTipo] = useState<Tipo>("tutto");
   const [custom, setCustom] = useState<Range>({});
   const [tab, setTab] = useState<Tab>("statistiche");
   const [flash, setFlash] = useState<string | null>(null);
@@ -46,7 +49,7 @@ export function App() {
   // L'esito di una modifica resta finché non si cambia scheda o filtro.
   useEffect(() => {
     setFlash(null);
-  }, [tab, user, period, custom]);
+  }, [tab, user, period, tipo, custom]);
 
   const chooseUser = (name: string) => {
     setChosen(name);
@@ -86,6 +89,13 @@ export function App() {
         </label>
         {tab !== "aggiungi" && (
           <>
+            <div className="segmented" role="radiogroup" aria-label="Tipo">
+              {TIPI.map((name) => (
+                <button key={name} role="radio" aria-checked={tipo === name} onClick={() => setTipo(name)}>
+                  {TIPO_LABELS[name]}
+                </button>
+              ))}
+            </div>
             <div className="segmented" role="radiogroup" aria-label="Periodo">
               {[...PERIODS, "intervallo" as const].map((name) => (
                 <button key={name} role="radio" aria-checked={period === name} onClick={() => setPeriod(name)}>
@@ -124,9 +134,9 @@ export function App() {
       )}
 
       <main>
-        {tab === "statistiche" && <StatsView key={`stats-${refresh}`} user={user} range={range} />}
+        {tab === "statistiche" && <StatsView key={`stats-${refresh}`} user={user} range={range} tipo={tipo} />}
         {tab === "visioni" && (
-          <ViewingsView key={`viewings-${refresh}`} user={user} range={range} onEdited={onEdited} />
+          <ViewingsView key={`viewings-${refresh}`} user={user} range={range} tipo={tipo} onEdited={onEdited} />
         )}
         {tab === "aggiungi" && (
           <div className="cards">

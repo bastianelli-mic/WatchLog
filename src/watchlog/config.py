@@ -43,6 +43,10 @@ class Corrections:
         return self._by_key.get((normalize(title), year))
 
 
+class SeriesCorrections(Corrections):
+    """Associazioni manuali `titolo (anno)` -> id TMDB della serie (stessa logica di Corrections)."""
+
+
 GROUP_NAME = "gruppo"  # valore di `utente` nei comandi del bot per chiedere il gruppo intero
 
 
@@ -82,6 +86,18 @@ def load_corrections(path: Path) -> Corrections:
             raise ConfigError(f"{path}: correzione {item.get('title')!r} senza title, year o tmdb_id")
         by_key[(normalize(str(item["title"])), int(item["year"]))] = int(item["tmdb_id"])
     return Corrections(by_key)
+
+
+def load_series_corrections(path: Path) -> SeriesCorrections:
+    """Come `load_corrections`, per le serie: legge la chiave `series_corrections` dello stesso file."""
+    if not path.is_file():
+        return SeriesCorrections({})
+    by_key: dict[tuple[str, int], int] = {}
+    for item in _load_list(path, "series_corrections"):
+        if not all(item.get(field) for field in ("title", "year", "tmdb_id")):
+            raise ConfigError(f"{path}: correzione serie {item.get('title')!r} senza title, year o tmdb_id")
+        by_key[(normalize(str(item["title"])), int(item["year"]))] = int(item["tmdb_id"])
+    return SeriesCorrections(by_key)
 
 
 def load_discord_config(path: Path) -> DiscordConfig:

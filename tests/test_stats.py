@@ -4,8 +4,16 @@ import pytest
 
 from watchlog.config import UserConfig
 from watchlog.db import Database
-from watchlog.stats import Record, Streak, UnknownUser, compute_stats, group_extras
-from watchlog.tmdb import MovieDetails
+from watchlog.stats import (
+    Record,
+    Streak,
+    UnknownUser,
+    compute_series_stats,
+    compute_stats,
+    group_extras,
+    series_group_extras,
+)
+from watchlog.tmdb import MovieDetails, SeriesDetails
 
 # Database di prova con numeri calcolati a mano.
 #
@@ -345,3 +353,117 @@ class TestPeriod:
         stats = compute_stats(db, since=date(2030, 1, 1))
 
         assert (stats.viewings, stats.longest_streak, stats.weekdays) == (0, None, [0] * 7)
+
+
+def series(tmdb_id, title, year, genres=(), creators=()):
+    return SeriesDetails(tmdb_id, title, title, year, tuple(genres), tuple(creators))
+
+
+@pytest.fixture
+def series_db():
+    db = Database.in_memory()
+    db.sync_users([UserConfig("mario", "Mario Rossi", None), UserConfig("franco", "Franco Rossi", None)])
+    db.save_series(series(1, "Breaking Bad", 2008, [(18, "Drammatico"), (80, "Crime")], [(66633, "Vince Gilligan")]))
+    db.save_series(series(2, "The Wire", 2002, [(80, "Crime"), (18, "Drammatico")], [(1, "David Simon")]))
+    e1 = db.save_episode(1, 2, 5, 47)   # Breaking Bad S02E05
+    e2 = db.save_episode(1, 2, 6, 48)   # Breaking Bad S02E06
+    e3 = db.save_episode(2, 1, 1, 60)   # The Wire S01E01
+    e4 = db.save_episode(2, 1, 2, None)  # The Wire S01E02, senza durata
+    views = [
+        ("mario", e1, date(2026, 7, 5), 4.5),
+        ("mario", e1, date(2026, 8, 1), 5.0),  # mario rivisto e1
+        ("mario", e2, date(2026, 7, 10), None),
+        ("franco", e1, date(2026, 7, 6), 4.0),
+        ("franco", e3, date(2026, 8, 16), None),
+        ("franco", e4, date(2026, 8, 20), None),
+    ]
+    for index, (user, episode_id, watched_on, rating) in enumerate(views):
+        db.add_episode_viewing(
+            user_id=db.user_id_by_whatsapp(f"{user.capitalize()} Rossi"),
+            episode_id=episode_id,
+            watched_on=watched_on,
+            watched_on_source="body",
+            rating=rating,
+            sent_at=datetime(2026, 9, 1),
+            source_ref=f"e{index}",
+        )
+    return db
+
+
+class TestSeriesTotals:
+    def test_group_totals(self, series_db):
+        stats = compute_series_stats(series_db)
+
+        assert stats.episodes == 6
+        assert stats.distinct_episodes == 4
+        assert stats.distinct_series == 2
+        assert stats.rewatches == 1  # mario ha rivisto e1; franco che vede e1 non è una rivisione
+        assert stats.runtime_minutes == 47 + 47 + 48 + 47 + 60
+        assert stats.viewings_without_runtime == 1
+
+    def test_user_totals(self, series_db):
+        stats = compute_series_stats(series_db, user="mario")
+
+        assert (stats.episodes, stats.distinct_episodes, stats.distinct_series, stats.rewatches) == (3, 2, 1, 1)
+        assert stats.runtime_minutes == 142
+        assert stats.viewings_without_runtime == 0
+
+    def test_average_rating_counts_only_rated_episodes(self, series_db):
+        group = compute_series_stats(series_db)
+
+        assert (group.rated_viewings, group.average_rating) == (3, pytest.approx(13.5 / 3))
+
+    def test_no_episodes_means_no_stats(self):
+        stats = compute_series_stats(Database.in_memory())
+
+        assert (stats.episodes, stats.average_rating, stats.runtime_minutes) == (0, None, 0)
+
+    def test_unknown_user_is_rejected(self, series_db):
+        with pytest.raises(UnknownUser, match="nessuno"):
+            compute_series_stats(series_db, user="nessuno")
+
+    def test_deleted_episodes_are_not_counted(self, series_db):
+        series_db._conn.execute("UPDATE episode_viewing SET deleted_at = '2026-09-01' WHERE source_ref = 'e0'")
+
+        assert compute_series_stats(series_db, user="mario").episodes == 2
+
+
+class TestSeriesBreakdowns:
+    def test_top_genres_and_creators(self, series_db):
+        stats = compute_series_stats(series_db)
+
+        assert stats.top_genres == [("Crime", 6), ("Drammatico", 6)]
+        assert stats.top_creators == [("Vince Gilligan", 4), ("David Simon", 2)]
+
+    def test_decades_and_per_month(self, series_db):
+        stats = compute_series_stats(series_db)
+
+        assert stats.decades == [(2000, 6)]
+        assert stats.per_month == [("2026-07", 3, 142), ("2026-08", 3, 107)]
+
+    def test_streak_and_records_follow_the_same_rules(self, series_db):
+        stats = compute_series_stats(series_db)
+
+        assert stats.longest_streak == Streak(2, "2026-07-05", "2026-07-06")
+        assert stats.records[0] == Record("giorno", 1, "2026-07-05", "2026-07-05")
+
+
+class TestSeriesGroupExtras:
+    def test_users_ranked_by_episodes_with_ties_by_name(self, series_db):
+        extras = series_group_extras(series_db)
+
+        assert [(u.name, u.episodes, u.runtime_minutes) for u in extras.users] == [
+            ("franco", 3, 107),
+            ("mario", 3, 142),
+        ]
+
+    def test_most_watched_series_with_distinct_viewers(self, series_db):
+        extras = series_group_extras(series_db)
+
+        assert [(s.title, s.episodes, s.viewers) for s in extras.most_watched] == [
+            ("Breaking Bad", 4, 2),
+            ("The Wire", 2, 1),
+        ]
+
+    def test_series_seen_by_every_user(self, series_db):
+        assert series_group_extras(series_db).seen_by_all == ["Breaking Bad"]

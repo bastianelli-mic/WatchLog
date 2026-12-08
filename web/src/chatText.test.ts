@@ -9,6 +9,8 @@ const viewing: Viewing = {
   title: "Heat",
   year: 1995,
   rating: null,
+  season: null,
+  episode: null,
 };
 
 describe("chatLine", () => {
@@ -36,6 +38,12 @@ describe("chatLine", () => {
 
   it("drops the year when missing", () => {
     expect(chatLine({ ...viewing, year: null })).toBe("05/07/2026 - Heat");
+  });
+
+  it("writes the season and episode for a series", () => {
+    expect(chatLine({ ...viewing, title: "Breaking Bad", year: 2008, season: 2, episode: 5 })).toBe(
+      "05/07/2026 - Breaking Bad (2008) S02E05",
+    );
   });
 });
 

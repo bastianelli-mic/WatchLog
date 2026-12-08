@@ -5,9 +5,11 @@ import {
   isConflictDetail,
   postJson,
   type Candidate,
+  type EpisodeIn,
   type ViewingCreated,
   type ViewingIn,
 } from "./api";
+import { isEpisodeText } from "./viewingEdit";
 
 const RATINGS = Array.from({ length: 10 }, (_, index) => (index + 1) / 2);
 
@@ -41,19 +43,22 @@ export function AddViewingView({ user, users, onChanged }: { user: string; users
 
   async function send(overrides: { tmdb_id?: number; confirm_duplicate?: boolean } = {}) {
     if (!author || !film.trim()) return;
-    const body: ViewingIn = {
+    const episode = isEpisodeText(film);
+    const common = {
       user: author,
       film: film.trim(),
       watched_on: watchedOn || null,
       rating: rating === "" ? null : Number(rating),
-      tmdb_id: overrides.tmdb_id ?? chosenTmdbId,
       confirm_duplicate: overrides.confirm_duplicate,
     };
+    const body: ViewingIn | EpisodeIn = episode
+      ? { ...common, series_tmdb_id: overrides.tmdb_id ?? chosenTmdbId }
+      : { ...common, tmdb_id: overrides.tmdb_id ?? chosenTmdbId };
     setBusy(true);
     setError(null);
     setSaved(null);
     try {
-      const result = await postJson<ViewingCreated>("/api/viewings", body);
+      const result = await postJson<ViewingCreated>(episode ? "/api/episodes" : "/api/viewings", body);
       setSaved(result.message);
       setPending(null);
       setChosenTmdbId(undefined);
@@ -112,11 +117,11 @@ export function AddViewingView({ user, users, onChanged }: { user: string; users
         )}
 
         <label className="field">
-          <span>Film</span>
+          <span>Film o episodio</span>
           <input
             type="text"
             value={film}
-            placeholder="Titolo (anno)"
+            placeholder="Titolo (anno) · Titolo (anno) S02E05"
             required
             onChange={(event) => {
               setFilm(event.target.value);

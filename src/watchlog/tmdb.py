@@ -46,6 +46,22 @@ class MovieDetails:
     directors: tuple[tuple[int, str], ...]
 
 
+@dataclass(frozen=True)
+class SeriesDetails:
+    tmdb_id: int
+    title: str
+    original_title: str | None
+    year: int | None  # prima messa in onda
+    genres: tuple[tuple[int, str], ...]
+    creators: tuple[tuple[int, str], ...]
+
+
+@dataclass(frozen=True)
+class EpisodeDetails:
+    episode_number: int
+    runtime_minutes: int | None
+
+
 class TmdbClient:
     def __init__(self, fetch: Fetch):
         self._fetch = fetch
@@ -89,6 +105,53 @@ class TmdbClient:
                 popularity=found["popularity"],
             )
             for found in merged.values()
+        ]
+
+    def search_tv(self, title: str) -> list[Candidate]:
+        """Cerca una serie in italiano e in inglese, unendo i risultati per id (come `search`, sui titoli TV)."""
+        merged: dict[int, dict] = {}
+        for language in LANGUAGES:
+            params = {"query": title, "language": language, "include_adult": "false"}
+            for result in self._fetch("/search/tv", params).get("results", []):
+                found = merged.setdefault(result["id"], {"id": result["id"]})
+                found["title_it" if language == "it-IT" else "title_en"] = result.get("name")
+                found["original_title"] = result.get("original_name")
+                found["year"] = _year(result.get("first_air_date"))
+                found["popularity"] = result.get("popularity", 0.0)
+        return [
+            Candidate(
+                tmdb_id=found["id"],
+                title_it=found.get("title_it"),
+                title_en=found.get("title_en"),
+                original_title=found.get("original_title"),
+                year=found["year"],
+                popularity=found["popularity"],
+            )
+            for found in merged.values()
+        ]
+
+    def series_details(self, tmdb_id: int) -> SeriesDetails:
+        """Metadati della serie in italiano: anno di prima messa in onda, generi e creatori."""
+        data = self._fetch(f"/tv/{tmdb_id}", {"language": "it-IT"})
+        return SeriesDetails(
+            tmdb_id=data["id"],
+            title=data["name"],
+            original_title=data.get("original_name"),
+            year=_year(data.get("first_air_date")),
+            genres=tuple((genre["id"], genre["name"]) for genre in data.get("genres", [])),
+            creators=tuple((person["id"], person["name"]) for person in data.get("created_by", [])),
+        )
+
+    def season_episodes(self, tmdb_id: int, season_number: int) -> list[EpisodeDetails]:
+        """Tutti gli episodi di una stagione con la durata, in una sola chiamata (niente richiesta per episodio)."""
+        data = self._fetch(f"/tv/{tmdb_id}/season/{season_number}", {"language": "it-IT"})
+        return [
+            EpisodeDetails(
+                episode_number=episode["episode_number"],
+                runtime_minutes=episode.get("runtime") or None,
+            )
+            for episode in data.get("episodes", [])
+            if episode.get("episode_number") is not None
         ]
 
 

@@ -157,6 +157,83 @@ class LiveService:
                 return Ask("duplicate", text, (Option("Registra di nuovo", "yes"), Option("Annulla", "no")), draft)
             return self._record(db, draft)
 
+    def insert_episode(
+        self,
+        user_id: int,
+        *,
+        title: str,
+        year: int,
+        season_number: int,
+        episode_number: int,
+        rating: float | None,
+        watched_on: date,
+        watched_on_source: str,
+        series_tmdb_id: int | None = None,
+        confirm_duplicate: bool = False,
+    ) -> Outcome:
+        """Registra la visione di un episodio arrivata dal sito: stesso percorso dell'inserimento dei film."""
+        with self._open() as db:
+            if not db.query("SELECT 1 FROM users WHERE id = ?", (user_id,)):
+                return Rejected("Utente non trovato.")
+            label = f"{title} ({year}) S{season_number:02d}E{episode_number:02d}"
+            if series_tmdb_id is None:
+                try:
+                    resolution = resolve(title, year, self._client.search_tv(title))
+                except TmdbError:
+                    return Rejected(_TMDB_DOWN)
+                if resolution.status == "resolved":
+                    series_tmdb_id = resolution.best.candidate.tmdb_id
+                elif resolution.status == "not_found":
+                    return Rejected(f"Non ho trovato «{title} ({year})» su TMDB: controlla il titolo e riscrivilo.")
+                else:
+                    options = tuple(
+                        Option(f"{s.candidate.display_title} ({s.candidate.year})", str(s.candidate.tmdb_id))
+                        for s in resolution.scored[:MAX_CANDIDATES]
+                    )
+                    text = (
+                        f"Intendevi questa serie per «{title} ({year})»?"
+                        if len(options) == 1
+                        else f"Non sono sicuro della serie «{title} ({year})»: quale intendevi?"
+                    )
+                    return Ask("film", text, (*options, Option("Nessuno di questi", "none")))
+            try:
+                if not db.has_series(series_tmdb_id):
+                    db.save_series(self._client.series_details(series_tmdb_id))
+                by_number = {
+                    ep.episode_number: ep.runtime_minutes
+                    for ep in self._client.season_episodes(series_tmdb_id, season_number)
+                }
+            except TmdbError:
+                return Rejected(_TMDB_DOWN)
+            if episode_number not in by_number:
+                return Rejected(f"Non ho trovato «{label}» su TMDB: controlla stagione ed episodio.")
+            episode_id = db.save_episode(series_tmdb_id, season_number, episode_number, by_number[episode_number])
+            if not confirm_duplicate and db.has_episode_viewing_same_day(user_id, episode_id, watched_on):
+                text = f"Hai già registrato «{label}» per il {format_date(watched_on)}. Lo registro di nuovo?"
+                return Ask("duplicate", text, (Option("Registra di nuovo", "yes"), Option("Annulla", "no")))
+            added = db.add_episode_viewing(
+                user_id=user_id,
+                episode_id=episode_id,
+                watched_on=watched_on,
+                watched_on_source=watched_on_source,
+                rating=rating,
+                sent_at=local_now(),
+                source_ref=f"web:{uuid4().hex}",
+            )
+            db.commit()
+            if not added:
+                return Rejected(_ALREADY_RECORDED)
+            series_row = db.query("SELECT title, year FROM series WHERE tmdb_id = ?", (series_tmdb_id,))[0]
+            text = (
+                f"Registrato: {series_row['title']} ({series_row['year']}) "
+                f"S{season_number:02d}E{episode_number:02d}, visto il {format_date(watched_on)}"
+            )
+            if rating is not None:
+                text += f", voto {rating:g}".replace(".", ",")
+            if watched_on_source == "sent_at":
+                text += " (nessuna data nel messaggio: ho usato la data di invio)"
+            return Recorded(text)
+
     def answer(self, ask: Ask, value: str) -> Outcome:
         if value not in {option.value for option in ask.options}:
             return Rejected("Scelta non valida.")

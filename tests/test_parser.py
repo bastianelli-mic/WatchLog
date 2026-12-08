@@ -218,6 +218,65 @@ class TestParseFilmText:
 
         assert parse_film_text("Roofman") is None
 
+    def test_an_episode_text_is_not_a_film(self):
+        from watchlog.parser import parse_film_text
+
+        assert parse_film_text("Breaking Bad (2008) S02E05") is None
+
+
+class TestParseEpisodeText:
+    def test_title_year_season_episode_from_free_text(self):
+        from watchlog.parser import parse_episode_text
+
+        assert parse_episode_text("Breaking Bad (2008) S02E05") == ("Breaking Bad", 2008, 2, 5)
+
+    def test_text_without_episode_marker_is_rejected(self):
+        from watchlog.parser import parse_episode_text
+
+        assert parse_episode_text("Breaking Bad (2008)") is None
+        assert parse_episode_text("Breaking Bad") is None
+
+
+class TestEpisode:
+    def test_episode_carries_season_and_episode_numbers(self):
+        entry = one(header("05/07/2026 - Breaking Bad (2008) S02E05")).entries[0]
+
+        assert (entry.title, entry.year) == ("Breaking Bad", 2008)
+        assert (entry.season, entry.episode) == (2, 5)
+
+    def test_episode_with_rating(self):
+        entry = one(header("05/07/2026 - Breaking Bad (2008) S02E05 [4.5]")).entries[0]
+
+        assert entry.rating == 4.5
+        assert (entry.season, entry.episode) == (2, 5)
+
+    def test_single_digit_season_and_episode_are_accepted(self):
+        entry = one(header("05/07/2026 - Breaking Bad (2008) S2E5")).entries[0]
+
+        assert (entry.season, entry.episode) == (2, 5)
+
+    def test_lowercase_marker_is_accepted(self):
+        entry = one(header("05/07/2026 - Breaking Bad (2008) s02e05")).entries[0]
+
+        assert (entry.season, entry.episode) == (2, 5)
+
+    def test_three_digit_episode_number_is_accepted(self):
+        entry = one(header("05/07/2026 - One Piece (1999) S01E100")).entries[0]
+
+        assert (entry.season, entry.episode) == (1, 100)
+
+    def test_a_movie_has_no_season_or_episode(self):
+        entry = one(header("05/07/2026 - Heat (1995)")).entries[0]
+
+        assert entry.season is None
+        assert entry.episode is None
+
+    def test_episode_with_a_date_like_prefix_falls_back_to_sent_date(self):
+        entry = one(header("05/07/26 - Breaking Bad (2008) S02E05", sent="12/08/26, 14:00")).entries[0]
+
+        assert (entry.season, entry.episode) == (2, 5)
+        assert (entry.watched_on, entry.watched_on_source) == (date(2026, 8, 12), "sent_at")
+
 
 class TestDeletedMessages:
     @pytest.mark.parametrize(

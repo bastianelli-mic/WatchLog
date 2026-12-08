@@ -7,6 +7,7 @@ from watchlog.config import (
     load_corrections,
     load_discord_config,
     load_discord_token,
+    load_series_corrections,
     load_users,
 )
 
@@ -150,6 +151,45 @@ corrections:
 
         with pytest.raises(ConfigError, match="Heat"):
             load_corrections(path)
+
+
+class TestSeriesCorrections:
+    def test_lookup_ignores_case_and_punctuation_of_the_title(self, tmp_path):
+        path = write(
+            tmp_path,
+            """
+series_corrections:
+  - {title: "Breaking Bad", year: 2008, tmdb_id: 1396}
+""",
+        )
+
+        corrections = load_series_corrections(path)
+
+        assert corrections.get("breaking  bad!", 2008) == 1396
+        assert corrections.get("Breaking Bad", 2010) is None
+
+    def test_missing_file_means_no_corrections(self, tmp_path):
+        assert load_series_corrections(tmp_path / "nope.yaml").get("Breaking Bad", 2008) is None
+
+    def test_entry_without_tmdb_id_is_rejected(self, tmp_path):
+        path = write(tmp_path, "series_corrections:\n  - {title: Breaking Bad, year: 2008}\n")
+
+        with pytest.raises(ConfigError, match="Breaking Bad"):
+            load_series_corrections(path)
+
+    def test_series_corrections_are_a_map_separate_from_movies(self, tmp_path):
+        path = write(
+            tmp_path,
+            """
+corrections:
+  - {title: "Fargo", year: 1996, tmdb_id: 275}
+series_corrections:
+  - {title: "Fargo", year: 2014, tmdb_id: 60622}
+""",
+        )
+
+        assert load_corrections(path).get("Fargo", 1996) == 275
+        assert load_series_corrections(path).get("Fargo", 2014) == 60622
 
 
 class TestDiscordConfig:

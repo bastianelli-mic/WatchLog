@@ -34,6 +34,9 @@ export function ViewingPanel({
   const [film, setFilm] = useState(filmLabel(viewing));
   const [rating, setRating] = useState(viewing.rating === null ? "" : String(viewing.rating));
 
+  const isEpisode = viewing.season !== null;
+  const base = isEpisode ? `/api/episodes/${viewing.id}` : `/api/viewings/${viewing.id}`;
+
   async function run(write: () => Promise<ViewingCreated>) {
     setBusy(true);
     setError(null);
@@ -61,7 +64,7 @@ export function ViewingPanel({
       setError("Non hai cambiato nulla.");
       return;
     }
-    void run(() => sendJson<ViewingCreated>(`/api/viewings/${viewing.id}`, "PATCH", body));
+    void run(() => sendJson<ViewingCreated>(base, "PATCH", body));
   }
 
   function chooseCandidate(candidate: Candidate) {
@@ -70,8 +73,10 @@ export function ViewingPanel({
       setError("Non hai cambiato nulla.");
       return;
     }
-    const withId: ViewingPatch = { ...body, tmdb_id: candidate.tmdb_id };
-    void run(() => sendJson<ViewingCreated>(`/api/viewings/${viewing.id}`, "PATCH", withId));
+    const withId: ViewingPatch = isEpisode
+      ? { ...body, series_tmdb_id: candidate.tmdb_id }
+      : { ...body, tmdb_id: candidate.tmdb_id };
+    void run(() => sendJson<ViewingCreated>(base, "PATCH", withId));
   }
 
   function saveRating() {
@@ -79,9 +84,7 @@ export function ViewingPanel({
       setError("Scegli un voto.");
       return;
     }
-    void run(() =>
-      sendJson<ViewingCreated>(`/api/viewings/${viewing.id}/rating`, "PUT", { rating: Number(rating) }),
-    );
+    void run(() => sendJson<ViewingCreated>(`${base}/rating`, "PUT", { rating: Number(rating) }));
   }
 
   return (
@@ -108,7 +111,7 @@ export function ViewingPanel({
               <input
                 type="text"
                 value={film}
-                placeholder="Titolo (anno)"
+                placeholder={isEpisode ? "Titolo (anno) S02E05" : "Titolo (anno)"}
                 onChange={(event) => setFilm(event.target.value)}
               />
             </label>
@@ -158,7 +161,7 @@ export function ViewingPanel({
               type="button"
               className="button danger"
               disabled={busy}
-              onClick={() => void run(() => sendJson<ViewingCreated>(`/api/viewings/${viewing.id}`, "DELETE"))}
+              onClick={() => void run(() => sendJson<ViewingCreated>(base, "DELETE"))}
             >
               {busy ? "Annullamento…" : "Annulla visione"}
             </button>

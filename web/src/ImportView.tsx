@@ -1,5 +1,5 @@
 import { useState, type ChangeEvent } from "react";
-import { errorMessage, postJson, type ImportResponse } from "./api";
+import { apiUrl, errorMessage, postJson, type ImportResponse, type Tipo } from "./api";
 import { formatNumber } from "./format";
 
 const MAX_BYTES = 20 * 1024 * 1024;
@@ -9,6 +9,7 @@ type Result = { data: ImportResponse; dryRun: boolean };
 export function ImportView({ onChanged }: { onChanged: () => void }) {
   const [fileName, setFileName] = useState("");
   const [chat, setChat] = useState<string | null>(null);
+  const [tipo, setTipo] = useState<Tipo>("tutto");
   const [busy, setBusy] = useState<"dry" | "real" | null>(null);
   const [result, setResult] = useState<Result | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -40,7 +41,10 @@ export function ImportView({ onChanged }: { onChanged: () => void }) {
     setResult(null);
     setCopied(false);
     try {
-      const data = await postJson<ImportResponse>(`/api/import${dryRun ? "?dry_run=true" : ""}`, { chat });
+      const data = await postJson<ImportResponse>(
+        apiUrl("/api/import", { tipo: tipo === "tutto" ? undefined : tipo, dry_run: dryRun ? "true" : undefined }),
+        { chat },
+      );
       setResult({ data, dryRun });
       if (!dryRun) onChanged();
     } catch (caught) {
@@ -66,6 +70,14 @@ export function ImportView({ onChanged }: { onChanged: () => void }) {
         <label className="field">
           <span>File</span>
           <input type="file" accept=".txt,text/plain" onChange={choose} disabled={busy !== null} />
+        </label>
+        <label className="field">
+          <span>Tipo di export</span>
+          <select value={tipo} onChange={(event) => setTipo(event.target.value as Tipo)} disabled={busy !== null}>
+            <option value="tutto">Automatico (film e serie)</option>
+            <option value="film">Solo film</option>
+            <option value="serie">Solo serie</option>
+          </select>
         </label>
         {fileName && (
           <p className="muted">
@@ -111,11 +123,21 @@ export function ImportView({ onChanged }: { onChanged: () => void }) {
             <Tile label={result.dryRun ? "Da inserire" : "Inserite"} value={result.data.summary.inserted} />
             <Tile label="Già presenti" value={result.data.summary.duplicates} />
             <Tile label="Film nuovi" value={result.data.summary.new_movies} />
+            <Tile label="Serie nuove" value={result.data.summary.new_series} />
             {result.data.summary.unmapped > 0 && (
               <Tile label="Utenti non mappati" value={result.data.summary.unmapped} />
             )}
             {result.data.summary.unresolved > 0 && (
               <Tile label="Film da risolvere" value={result.data.summary.unresolved} />
+            )}
+            {result.data.summary.unresolved_series > 0 && (
+              <Tile label="Serie da risolvere" value={result.data.summary.unresolved_series} />
+            )}
+            {result.data.summary.wrong_type > 0 && (
+              <Tile label="Righe di tipo diverso" value={result.data.summary.wrong_type} />
+            )}
+            {result.data.summary.missing_episodes > 0 && (
+              <Tile label="Episodi non trovati" value={result.data.summary.missing_episodes} />
             )}
             {result.data.summary.probable_duplicates > 0 && (
               <Tile label="Doppioni probabili" value={result.data.summary.probable_duplicates} />

@@ -4,7 +4,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from watchlog.bot import sync_users
-from watchlog.config import ConfigError, load_corrections, load_discord_config, load_discord_token, load_users
+from watchlog.config import ConfigError, load_corrections, load_discord_config, load_discord_token, load_series_corrections, load_users
 from watchlog.dates import format_date, parse_bound
 from watchlog.db import Database
 from watchlog.edits import ViewingEditor
@@ -134,11 +134,12 @@ def _import(args: argparse.Namespace) -> int:
 
     users = load_users(args.users)
     corrections = load_corrections(args.corrections)
+    series_corrections = load_series_corrections(args.corrections)
     db = Database.in_memory(copy_of=args.db) if args.dry_run else Database.open(args.db)
     try:
         db.sync_users(users)
         db.commit()  # chiude subito la scrittura: il piano dell'import non deve tenere il lock
-        report = import_chat(text, db, _make_client(), corrections)
+        report = import_chat(text, db, _make_client(), corrections, series_corrections)
     finally:
         db.close()
 

@@ -32,6 +32,10 @@ _DELETED = {
     "This message was deleted",
 }
 _FILM = re.compile(r"^(?P<title>.+?)\s*\((?P<year>\d{4})\)\s*(?:\[(?P<rating>[^\]]*)\])?$")
+# Un episodio di serie: `Titolo (anno) S02E05`, con voto opzionale. S ed E si accettano anche minuscole.
+_EPISODE = re.compile(
+    r"^(?P<title>.+?)\s*\((?P<year>\d{4})\)\s*[Ss](?P<season>\d{1,2})[Ee](?P<episode>\d{1,3})\s*(?:\[(?P<rating>[^\]]*)\])?$"
+)
 _RATING = re.compile(r"^\d(?:[.,][05])?$")
 # Caratteri invisibili da togliere; lo spazio stretto che alcuni telefoni mettono prima di AM/PM diventa uno spazio.
 _CLEAN_CHARS = {**{ord(char): None for char in "\ufeff\u200e\u200f"}, ord("\u202f"): " "}
@@ -48,6 +52,8 @@ class Entry:
     rating: float | None
     edited: bool
     line_no: int
+    season: int | None = None   # per le serie: numero di stagione (None per i film)
+    episode: int | None = None  # per le serie: numero di episodio (None per i film)
 
 
 @dataclass(frozen=True)
@@ -76,6 +82,14 @@ def parse_film_text(text: str) -> tuple[str, int] | None:
     """Estrae (titolo, anno) da un testo libero come `Roofman (2025)`."""
     match = _FILM.match(" ".join(text.split()))
     return (match.group("title"), int(match.group("year"))) if match else None
+
+
+def parse_episode_text(text: str) -> tuple[str, int, int, int] | None:
+    """Estrae (titolo, anno, stagione, episodio) da un testo come `Breaking Bad (2008) S02E05`."""
+    match = _EPISODE.match(" ".join(text.split()))
+    if match is None:
+        return None
+    return match.group("title"), int(match.group("year")), int(match.group("season")), int(match.group("episode"))
 
 
 def parse_line(author: str, sent_at: datetime, text: str) -> ParseResult:
@@ -162,14 +176,15 @@ def _parse_message(message: _Message, result: ParseResult) -> None:
     elif malformed_date:
         rest, wrong_date = payload[malformed_date.end():], True
 
-    film = _FILM.match(rest)
-    if not film:
+    episode = _EPISODE.match(rest)
+    match = episode or _FILM.match(rest)
+    if not match:
         anomaly("non è una visualizzazione")
         return
 
     rating = None
-    if film.group("rating") is not None:
-        rating = _parse_rating(film.group("rating"))
+    if match.group("rating") is not None:
+        rating = _parse_rating(match.group("rating"))
         if rating is None:
             anomaly("voto non valido")
             return
@@ -180,11 +195,13 @@ def _parse_message(message: _Message, result: ParseResult) -> None:
             sent_at=message.sent_at,
             watched_on=watched_on,
             watched_on_source=source,
-            title=film.group("title"),
-            year=int(film.group("year")),
+            title=match.group("title"),
+            year=int(match.group("year")),
             rating=rating,
             edited=edited,
             line_no=message.line_no,
+            season=int(episode.group("season")) if episode else None,
+            episode=int(episode.group("episode")) if episode else None,
         )
     )
     if wrong_date:

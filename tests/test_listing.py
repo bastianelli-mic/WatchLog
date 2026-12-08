@@ -4,9 +4,9 @@ import pytest
 
 from watchlog.config import UserConfig
 from watchlog.db import Database
-from watchlog.listing import ViewingRow, list_viewings, render_pages
+from watchlog.listing import ViewingRow, list_entries, list_episode_viewings, list_viewings, render_pages
 from watchlog.stats import UnknownUser
-from watchlog.tmdb import MovieDetails
+from watchlog.tmdb import MovieDetails, SeriesDetails
 
 
 @pytest.fixture
@@ -135,3 +135,71 @@ class TestRenderPages:
 
     def test_no_rows_no_pages(self):
         assert render_pages([], "Visioni", show_user=True) == []
+
+
+@pytest.fixture
+def series_db():
+    db = Database.in_memory()
+    db.sync_users([UserConfig("mario", "Mario Rossi", None), UserConfig("franco", "Franco Rossi", None)])
+    db.save_series(SeriesDetails(1, "Breaking Bad", "Breaking Bad", 2008, (), ()))
+    e1 = db.save_episode(1, 2, 5, 47)
+    e2 = db.save_episode(1, 2, 6, 48)
+    for index, (user, episode_id, day) in enumerate(
+        [
+            ("Mario Rossi", e1, date(2026, 7, 5)),
+            ("Franco Rossi", e1, date(2026, 7, 6)),
+            ("Mario Rossi", e2, date(2026, 8, 1)),
+        ]
+    ):
+        db.add_episode_viewing(
+            user_id=db.user_id_by_whatsapp(user),
+            episode_id=episode_id,
+            watched_on=day,
+            watched_on_source="body",
+            rating=None,
+            sent_at=datetime(2026, 9, 1),
+            source_ref=f"e{index}",
+        )
+    return db
+
+
+class TestListEpisodeViewings:
+    def test_most_recent_first_with_season_and_episode(self, series_db):
+        rows = list_episode_viewings(series_db)
+
+        assert [(r.id, r.watched_on, r.title, r.season, r.episode) for r in rows] == [
+            (3, "2026-08-01", "Breaking Bad", 2, 6),
+            (2, "2026-07-06", "Breaking Bad", 2, 5),
+            (1, "2026-07-05", "Breaking Bad", 2, 5),
+        ]
+
+    def test_user_and_period_filters(self, series_db):
+        assert [r.id for r in list_episode_viewings(series_db, user="mario")] == [3, 1]
+        assert [r.id for r in list_episode_viewings(series_db, since=date(2026, 7, 6))] == [3, 2]
+
+
+class TestListEntries:
+    def test_tutto_combines_films_and_series(self, series_db):
+        series_db.save_movie(MovieDetails(9, "Heat", "Heat", 1995, 170, (), ()))
+        series_db.add_viewing(
+            user_id=series_db.user_id_by_whatsapp("Mario Rossi"),
+            tmdb_id=9,
+            watched_on=date(2026, 8, 2),
+            watched_on_source="body",
+            rating=None,
+            sent_at=datetime(2026, 9, 1),
+            source_ref="m1",
+        )
+
+        rows = list_entries(series_db)
+
+        assert [(r.title, r.season, r.episode) for r in rows] == [
+            ("Heat", None, None),
+            ("Breaking Bad", 2, 6),
+            ("Breaking Bad", 2, 5),
+            ("Breaking Bad", 2, 5),
+        ]
+
+    def test_film_and_serie_filter(self, series_db):
+        assert list_entries(series_db, tipo="film") == []
+        assert len(list_entries(series_db, tipo="serie")) == 3

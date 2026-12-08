@@ -15,7 +15,7 @@ from pathlib import Path
 from watchlog.dates import format_date, format_iso, local_today, parse_date
 from watchlog.db import Database
 from watchlog.live import MAX_CANDIDATES, Ask, Cancelled, Option, Rejected
-from watchlog.parser import parse_film_text
+from watchlog.parser import parse_episode_text, parse_film_text
 from watchlog.resolver import resolve
 from watchlog.tmdb import TmdbError
 
@@ -338,10 +338,119 @@ class WebEditor:
             after = db.get_viewing(viewing_id)
             return f"Modificata la visione ID {viewing_id}: {_label(after)} del {format_date(day)}."
 
+    def cancel_episode(self, viewing_id: int) -> str | Rejected:
+        with _open_db(self._db_path) as db:
+            viewing = _existing_episode(db, viewing_id)
+            if isinstance(viewing, Rejected):
+                return viewing
+            db.cancel_episode_viewing(viewing_id)
+            db.commit()
+            return f"Annullata la visione ID {viewing_id}: {_episode_label(viewing)} del {_watched_on(viewing)}."
+
+    def set_episode_rating(self, viewing_id: int, rating: float) -> str | Rejected:
+        if not _is_valid_rating(rating):
+            return Rejected("Il voto va da 0,5 a 5, a passi di 0,5.")
+        with _open_db(self._db_path) as db:
+            viewing = _existing_episode(db, viewing_id)
+            if isinstance(viewing, Rejected):
+                return viewing
+            db.set_episode_rating(viewing_id, rating)
+            db.commit()
+            return f"Voto {_number(rating)} registrato per la visione ID {viewing_id}."
+
+    def edit_episode(
+        self,
+        viewing_id: int,
+        *,
+        watched_on: date | None = None,
+        film_text: str | None = None,
+        series_tmdb_id: int | None = None,
+    ) -> str | Rejected | FilmChoice:
+        """Cambia la data e/o l'episodio. Con `series_tmdb_id` non si interroga TMDB per scegliere la serie."""
+        if watched_on is None and film_text is None and series_tmdb_id is None:
+            return Rejected("Dimmi cosa cambiare: la data, l'episodio o entrambi.")
+        if watched_on is not None and watched_on > self._today():
+            return Rejected("La data non può essere nel futuro.")
+
+        new_series_id = series_tmdb_id
+        new_season = new_episode = None
+        if film_text is not None:
+            parsed = parse_episode_text(film_text)
+            if parsed is None:
+                return Rejected("Scrivi l'episodio come Titolo (anno) S02E05, per esempio Breaking Bad (2008) S02E05.")
+            title, year, new_season, new_episode = parsed
+            if series_tmdb_id is None:
+                if self._client is None:
+                    return Rejected("Per cambiare l'episodio serve la chiave TMDB.")
+                try:
+                    resolution = resolve(title, year, self._client.search_tv(title))
+                except TmdbError:
+                    return Rejected(_TMDB_DOWN)
+                label = f"{title} ({year})"
+                if resolution.status == "resolved":
+                    new_series_id = resolution.best.candidate.tmdb_id
+                elif resolution.status == "not_found":
+                    return Rejected(f"Non ho trovato «{label}» su TMDB: controlla il titolo e riscrivilo.")
+                else:
+                    candidates = tuple(
+                        (scored.candidate.tmdb_id, f"{scored.candidate.display_title} ({scored.candidate.year})")
+                        for scored in resolution.scored[:MAX_CANDIDATES]
+                    )
+                    text = (
+                        f"Intendevi questa serie per «{label}»?"
+                        if len(candidates) == 1
+                        else f"Non sono sicuro della serie «{label}»: quale intendevi?"
+                    )
+                    return FilmChoice(text, candidates)
+
+        with _open_db(self._db_path) as db:
+            viewing = _existing_episode(db, viewing_id)
+            if isinstance(viewing, Rejected):
+                return viewing
+            final_series_id = new_series_id or viewing["series_id"]
+            final_season = new_season if new_season is not None else viewing["season"]
+            final_episode = new_episode if new_episode is not None else viewing["episode"]
+            day = watched_on or date.fromisoformat(viewing["watched_on"])
+
+            episode_id = viewing["episode_id"]
+            if new_season is not None or new_series_id is not None:
+                if self._client is None:
+                    return Rejected("Per cambiare l'episodio serve la chiave TMDB.")
+                try:
+                    by_number = {
+                        ep.episode_number: ep.runtime_minutes
+                        for ep in self._client.season_episodes(final_series_id, final_season)
+                    }
+                except TmdbError:
+                    return Rejected(_TMDB_DOWN)
+                if final_episode not in by_number:
+                    return Rejected(f"Non ho trovato S{final_season:02d}E{final_episode:02d} di questa serie su TMDB.")
+                episode_id = db.save_episode(final_series_id, final_season, final_episode, by_number[final_episode])
+
+            if episode_id == viewing["episode_id"] and day.isoformat() == viewing["watched_on"]:
+                return Rejected("Con questi valori la visione non cambia.")
+            if db.has_episode_viewing_same_day(viewing["user_id"], episode_id, day, exclude_id=viewing["id"]):
+                return Rejected(f"C'è già una visione di {viewing['user']} dello stesso episodio in quel giorno.")
+
+            source = "body" if watched_on else viewing["watched_on_source"]
+            db.update_episode_viewing(viewing_id, episode_id, day, source)
+            db.commit()
+            after = db.get_episode_viewing(viewing_id)
+            return f"Modificata la visione ID {viewing_id}: {_episode_label(after)} del {format_date(day)}."
+
 
 def _existing(db: Database, viewing_id: int) -> dict | Rejected:
     """La visione, se esiste e non è già annullata."""
     viewing = db.get_viewing(viewing_id)
+    if viewing is None:
+        return Rejected(f"Non esiste la visione ID {viewing_id}.")
+    if viewing["deleted_at"] is not None:
+        return Rejected(f"La visione ID {viewing_id} è già stata annullata.")
+    return viewing
+
+
+def _existing_episode(db: Database, viewing_id: int) -> dict | Rejected:
+    viewing = db.get_episode_viewing(viewing_id)
     if viewing is None:
         return Rejected(f"Non esiste la visione ID {viewing_id}.")
     if viewing["deleted_at"] is not None:
@@ -372,4 +481,9 @@ def _number(value: float) -> str:
 
 def _label(viewing: dict) -> str:
     return f"{viewing['title']} ({viewing['year']})" if viewing["year"] else viewing["title"]
+
+
+def _episode_label(viewing: dict) -> str:
+    base = f"{viewing['title']} ({viewing['year']})" if viewing["year"] else viewing["title"]
+    return f"{base} S{viewing['season']:02d}E{viewing['episode']:02d}"
 

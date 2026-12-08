@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from "react";
-import { apiUrl, useApi, type Viewing } from "./api";
+import { apiUrl, useApi, type Tipo, type Viewing } from "./api";
 import { chatLine } from "./chatText";
 import { CopyPanel } from "./CopyPanel";
 import { formatDate, formatNumber, formatRating } from "./format";
@@ -9,10 +9,12 @@ import { ViewingPanel, type PanelMode } from "./ViewingPanel";
 export function ViewingsView({
   user,
   range,
+  tipo,
   onEdited,
 }: {
   user: string;
   range: Range;
+  tipo: Tipo;
   onEdited: (message: string) => void;
 }) {
   const [title, setTitle] = useState("");
@@ -21,7 +23,7 @@ export function ViewingsView({
   const [announcement, setAnnouncement] = useState("");
   const copyTimer = useRef<number | null>(null);
   const search = useDebounced(title.trim(), 250);
-  const { data, error, loading } = useApi<Viewing[]>(apiUrl("/api/viewings", { user, ...range, title: search }));
+  const { data, error, loading } = useApi<Viewing[]>(apiUrl("/api/viewings", { user, ...range, title: search, tipo }));
   const showUser = user === "";
   const columns = showUser ? 7 : 6;
 
@@ -143,6 +145,12 @@ export function ViewingsView({
                       <td>
                         {row.title}
                         {row.year !== null && <span className="muted"> ({row.year})</span>}
+                        {row.season !== null && row.episode !== null && (
+                          <span className="muted">
+                            {" "}
+                            S{pad(row.season)}E{pad(row.episode)}
+                          </span>
+                        )}
                       </td>
                       <td className="num fit">
                         {row.rating === null ? <span className="muted">—</span> : formatRating(row.rating)}
@@ -221,4 +229,8 @@ function useDebounced<T>(value: T, delay: number): T {
     return () => clearTimeout(timer);
   }, [value, delay]);
   return debounced;
+}
+
+function pad(value: number): string {
+  return String(value).padStart(2, "0");
 }

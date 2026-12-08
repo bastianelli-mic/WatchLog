@@ -7,7 +7,7 @@ from watchlog.api import create_app
 from watchlog.config import UserConfig
 from watchlog.dates import local_today
 from watchlog.db import Database
-from watchlog.tmdb import Candidate, MovieDetails, TmdbError
+from watchlog.tmdb import Candidate, EpisodeDetails, MovieDetails, SeriesDetails, TmdbError
 
 
 @pytest.fixture
@@ -40,6 +40,46 @@ def db_path(tmp_path):
 @pytest.fixture
 def client(db_path):
     return TestClient(create_app(db_path))
+
+
+@pytest.fixture
+def series_db_path(tmp_path):
+    path = tmp_path / "series.sqlite"
+    db = Database.open(path)
+    db.sync_users([UserConfig("mario", "Mario Rossi", "111"), UserConfig("franco", "Franco Rossi", "222")])
+    db.save_series(SeriesDetails(1, "Breaking Bad", "Breaking Bad", 2008, ((18, "Drammatico"),), ((66633, "Vince Gilligan"),)))
+    e1 = db.save_episode(1, 2, 5, 47)
+    e2 = db.save_episode(1, 2, 6, 48)
+    for index, (user, episode_id, day, rating) in enumerate(
+        [
+            ("Mario Rossi", e1, date(2026, 7, 5), 4.0),
+            ("Mario Rossi", e2, date(2026, 7, 6), None),
+            ("Franco Rossi", e1, date(2026, 8, 1), 3.5),
+        ]
+    ):
+        db.add_episode_viewing(
+            user_id=db.user_id_by_whatsapp(user),
+            episode_id=episode_id,
+            watched_on=day,
+            watched_on_source="body",
+            rating=rating,
+            sent_at=datetime(2026, 8, 2),
+            source_ref=f"e{index}",
+        )
+    db.commit()
+    db.close()
+    return path
+
+
+@pytest.fixture
+def series_client(series_db_path):
+    return TestClient(create_app(series_db_path))
+
+
+@pytest.fixture
+def series_write_api(series_db_path):
+    fake = FakeClient()
+    return TestClient(create_app(series_db_path, client_factory=lambda: fake)), fake
 
 
 class TestUsers:
@@ -110,6 +150,8 @@ class TestViewings:
             "title": "Heat",
             "year": 1995,
             "rating": 3.5,
+            "season": None,
+            "episode": None,
         }
 
     def test_filters_by_user_period_and_title(self, client):
@@ -119,6 +161,67 @@ class TestViewings:
 
     def test_unknown_user_is_not_found(self, client):
         assert client.get("/api/viewings", params={"user": "nessuno"}).status_code == 404
+
+
+class TestSeriesStats:
+    def test_serie_returns_only_series_numbers(self, series_client):
+        body = series_client.get("/api/stats", params={"tipo": "serie"}).json()
+
+        assert body["stats"] is None
+        assert body["series"]["episodes"] == 3
+        assert body["series"]["distinct_episodes"] == 2
+        assert body["series"]["distinct_series"] == 1
+        assert body["series"]["runtime_minutes"] == 47 + 48 + 47
+        assert body["series_group"]["users"] == [
+            {"name": "mario", "episodes": 2, "runtime_minutes": 95},
+            {"name": "franco", "episodes": 1, "runtime_minutes": 47},
+        ]
+        assert body["series_group"]["seen_by_all"] == ["Breaking Bad"]
+
+    def test_film_returns_only_movie_numbers(self, series_client):
+        body = series_client.get("/api/stats", params={"tipo": "film"}).json()
+
+        assert body["series"] is None
+        assert body["stats"]["viewings"] == 0
+
+    def test_tutto_returns_both(self, series_client):
+        body = series_client.get("/api/stats").json()
+
+        assert body["stats"]["viewings"] == 0
+        assert body["series"]["episodes"] == 3
+
+    def test_invalid_tipo_is_rejected(self, series_client):
+        assert series_client.get("/api/stats", params={"tipo": "boh"}).status_code == 422
+
+
+class TestSeriesViewings:
+    def test_serie_returns_episode_rows_with_season_and_episode(self, series_client):
+        body = series_client.get("/api/viewings", params={"tipo": "serie"}).json()
+
+        assert [row["watched_on"] for row in body] == ["2026-08-01", "2026-07-06", "2026-07-05"]
+        assert body[0] == {
+            "id": 3,
+            "watched_on": "2026-08-01",
+            "user": "franco",
+            "title": "Breaking Bad",
+            "year": 2008,
+            "rating": 3.5,
+            "season": 2,
+            "episode": 5,
+        }
+
+    def test_film_returns_no_series(self, series_client):
+        assert series_client.get("/api/viewings", params={"tipo": "film"}).json() == []
+
+    def test_tutto_returns_films_and_series_together(self, series_client):
+        assert [row["title"] for row in series_client.get("/api/viewings").json()] == [
+            "Breaking Bad",
+            "Breaking Bad",
+            "Breaking Bad",
+        ]
+
+    def test_invalid_tipo_is_rejected(self, series_client):
+        assert series_client.get("/api/viewings", params={"tipo": "boh"}).status_code == 422
 
 
 class FakeClient:
@@ -145,6 +248,17 @@ class FakeClient:
         self.details_calls.append(tmdb_id)
         title = "Roofman" if tmdb_id == 3 else f"Film {tmdb_id}"
         return MovieDetails(tmdb_id, title, title, 2025, 120, ((18, "Drammatico"),), ((1, "Regista"),))
+
+    def search_tv(self, title):
+        if title == "Breaking Bad":
+            return [Candidate(10, "Breaking Bad", None, "Breaking Bad", 2008, 1.0)]
+        return []
+
+    def series_details(self, tmdb_id):
+        return SeriesDetails(tmdb_id, "Breaking Bad", "Breaking Bad", 2008, ((18, "Drammatico"),), ((1, "Creatore"),))
+
+    def season_episodes(self, tmdb_id, season_number):
+        return [EpisodeDetails(5, 47), EpisodeDetails(6, 48)]
 
 
 @pytest.fixture
@@ -290,9 +404,14 @@ class TestImportChat:
             "inserted": 1,
             "duplicates": 0,
             "new_movies": 1,
+            "new_series": 0,
             "unmapped": 1,
             "unresolved": 0,
             "unresolved_viewings": 0,
+            "unresolved_series": 0,
+            "unresolved_series_viewings": 0,
+            "wrong_type": 0,
+            "missing_episodes": 0,
             "probable_duplicates": 1,
             "suspicious_dates": 0,
             "anomalies": 0,
@@ -355,6 +474,132 @@ class TestImportChat:
         response = client.post("/api/import", json={"chat": IMPORT_CHAT})
 
         assert response.status_code == 413
+
+
+SERIES_IMPORT_CHAT = "02/08/26, 10:00 - Mario Rossi: 05/07/2026 - Breaking Bad (2008) S02E05\n"
+
+
+class TestSeriesImportChat:
+    def test_import_serie_writes_an_episode(self, import_api):
+        client, _ = import_api
+
+        response = client.post("/api/import", params={"tipo": "serie"}, json={"chat": SERIES_IMPORT_CHAT})
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["summary"]["inserted"] == 1
+        assert body["summary"]["new_series"] == 1
+        rows = client.get("/api/viewings", params={"tipo": "serie"}).json()
+        assert [(v["title"], v["season"], v["episode"]) for v in rows] == [("Breaking Bad", 2, 5)]
+
+    def test_import_serie_flags_a_film_line_as_wrong_type(self, import_api):
+        client, _ = import_api
+        chat = SERIES_IMPORT_CHAT + "02/08/26, 10:01 - Franco Rossi: 01/08/2026 - Heat (1995)\n"
+
+        response = client.post("/api/import", params={"tipo": "serie"}, json={"chat": chat})
+
+        assert response.status_code == 200
+        assert response.json()["summary"]["wrong_type"] == 1
+
+    def test_invalid_tipo_is_rejected(self, import_api):
+        client, _ = import_api
+
+        assert client.post("/api/import", params={"tipo": "boh"}, json={"chat": SERIES_IMPORT_CHAT}).status_code == 422
+
+
+def post_episode(client, **overrides):
+    body = {"user": "mario", "film": "Breaking Bad (2008) S02E05", "watched_on": "2026-08-02"}
+    body.update(overrides)
+    return client.post("/api/episodes", json=body)
+
+
+class TestAddEpisode:
+    def test_a_resolved_episode_is_recorded(self, series_write_api):
+        client, _ = series_write_api
+
+        response = post_episode(client, rating=4.5)
+
+        assert response.status_code == 201
+        assert "S02E05" in response.json()["message"]
+        rows = client.get("/api/viewings", params={"tipo": "serie"}).json()
+        assert any(
+            v["user"] == "mario"
+            and v["watched_on"] == "2026-08-02"
+            and v["rating"] == 4.5
+            and v["season"] == 2
+            and v["episode"] == 5
+            for v in rows
+        )
+
+    def test_missing_date_uses_today(self, series_write_api):
+        client, _ = series_write_api
+
+        response = post_episode(client, watched_on=None)
+
+        assert response.status_code == 201
+        rows = client.get("/api/viewings", params={"tipo": "serie"}).json()
+        assert any(v["watched_on"] == local_today().isoformat() and v["season"] == 2 and v["episode"] == 5 for v in rows)
+
+    @pytest.mark.parametrize("film", ["Breaking Bad", "Breaking Bad (2008)", "Breaking Bad 2008 S02E05"])
+    def test_the_episode_must_have_the_season_episode_marker(self, series_write_api, film):
+        client, _ = series_write_api
+
+        assert post_episode(client, film=film).status_code == 422
+
+    def test_an_unknown_user_is_not_found(self, series_write_api):
+        client, _ = series_write_api
+
+        assert post_episode(client, user="nessuno").status_code == 404
+
+    @pytest.mark.parametrize("rating", [0, 0.3, 5.5, 6])
+    def test_the_rating_must_be_a_half_step(self, series_write_api, rating):
+        client, _ = series_write_api
+
+        assert post_episode(client, rating=rating).status_code == 422
+
+
+class TestEditEpisode:
+    def test_changes_the_date(self, series_write_api):
+        client, _ = series_write_api
+
+        response = client.patch("/api/episodes/2", json={"watched_on": "2026-08-02"})
+
+        assert response.status_code == 200
+        row = next(v for v in client.get("/api/viewings", params={"tipo": "serie"}).json() if v["id"] == 2)
+        assert row["watched_on"] == "2026-08-02"
+
+    def test_an_unknown_episode_is_not_found(self, series_write_api):
+        client, _ = series_write_api
+
+        assert client.patch("/api/episodes/99", json={"watched_on": "2026-07-06"}).status_code == 404
+
+    def test_a_future_date_is_rejected(self, series_write_api):
+        client, _ = series_write_api
+        future = (local_today() + timedelta(days=1)).isoformat()
+
+        assert client.patch("/api/episodes/2", json={"watched_on": future}).status_code == 409
+
+
+class TestCancelEpisode:
+    def test_cancels_and_removes_from_the_list(self, series_write_api):
+        client, _ = series_write_api
+
+        response = client.delete("/api/episodes/1")
+
+        assert response.status_code == 200
+        assert "ID 1" in response.json()["message"]
+        assert all(v["id"] != 1 for v in client.get("/api/viewings", params={"tipo": "serie"}).json())
+
+
+class TestRateEpisode:
+    def test_sets_the_rating(self, series_write_api):
+        client, _ = series_write_api
+
+        response = client.put("/api/episodes/2/rating", json={"rating": 4.5})
+
+        assert response.status_code == 200
+        row = next(v for v in client.get("/api/viewings", params={"tipo": "serie"}).json() if v["id"] == 2)
+        assert row["rating"] == 4.5
 
 
 def test_missing_database_is_reported_as_unavailable(tmp_path):

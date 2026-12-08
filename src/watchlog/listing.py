@@ -21,6 +21,8 @@ class ViewingRow:
     title: str
     year: int | None
     rating: float | None
+    season: int | None = None   # solo per le serie
+    episode: int | None = None  # solo per le serie
 
 
 def list_viewings(
@@ -45,6 +47,53 @@ def list_viewings(
         needle = normalize(title)
         rows = [r for r in rows if needle in normalize(r["title"]) or needle in normalize(r["original_title"] or "")]
     return [ViewingRow(r["id"], r["watched_on"], r["user"], r["title"], r["year"], r["rating"]) for r in rows]
+
+
+def list_episode_viewings(
+    db: Database,
+    user: str | None = None,
+    since: date | None = None,
+    until: date | None = None,
+    title: str | None = None,
+) -> list[ViewingRow]:
+    """Episodi dalla più recente, con stagione ed episodio. `title` cerca nel titolo della serie, anche originale."""
+    if user is not None and not db.query("SELECT 1 FROM users WHERE name = ?", (user,)):
+        raise UnknownUser(f"Utente {user!r} non trovato")
+    where, params = viewing_filters(user, since, until)
+    rows = db.query(
+        "SELECT v.id AS id, v.watched_on AS watched_on, u.name AS user, s.title AS title, "
+        "s.original_title AS original_title, s.year AS year, e.season_number AS season, e.episode_number AS episode, "
+        "v.rating AS rating "
+        "FROM episode_viewing v JOIN users u ON u.id = v.user_id "
+        "JOIN episode e ON e.id = v.episode_id JOIN series s ON s.tmdb_id = e.series_id "
+        f"WHERE v.deleted_at IS NULL{where} ORDER BY v.watched_on DESC, v.id DESC",
+        params,
+    )
+    if title:
+        needle = normalize(title)
+        rows = [r for r in rows if needle in normalize(r["title"]) or needle in normalize(r["original_title"] or "")]
+    return [
+        ViewingRow(r["id"], r["watched_on"], r["user"], r["title"], r["year"], r["rating"], r["season"], r["episode"])
+        for r in rows
+    ]
+
+
+def list_entries(
+    db: Database,
+    user: str | None = None,
+    since: date | None = None,
+    until: date | None = None,
+    title: str | None = None,
+    tipo: str = "tutto",
+) -> list[ViewingRow]:
+    """Film ed episodi insieme, dalla più recente. `tipo` sceglie film, serie o tutto."""
+    if tipo == "film":
+        return list_viewings(db, user, since, until, title)
+    if tipo == "serie":
+        return list_episode_viewings(db, user, since, until, title)
+    combined = list_viewings(db, user, since, until, title) + list_episode_viewings(db, user, since, until, title)
+    combined.sort(key=lambda row: (row.watched_on, row.id), reverse=True)
+    return combined
 
 
 def render_pages(

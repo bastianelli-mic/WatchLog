@@ -3,7 +3,7 @@ import threading
 
 from watchlog.config import UserConfig
 from watchlog.db import Database
-from watchlog.tmdb import MovieDetails
+from watchlog.tmdb import MovieDetails, SeriesDetails
 
 MARIO = UserConfig("mario", "Mario Rossi", None)
 
@@ -21,6 +21,18 @@ def heat(**overrides):
     return MovieDetails(**{**fields, **overrides})
 
 
+def breaking_bad(**overrides):
+    fields = dict(
+        tmdb_id=1396,
+        title="Breaking Bad",
+        original_title="Breaking Bad",
+        year=2008,
+        genres=((18, "Dramma"), (80, "Crime")),
+        creators=((66633, "Vince Gilligan"),),
+    )
+    return SeriesDetails(**{**fields, **overrides})
+
+
 def add(db, user_id, source_ref="ref-1", **overrides):
     fields = dict(
         user_id=user_id,
@@ -32,6 +44,20 @@ def add(db, user_id, source_ref="ref-1", **overrides):
         source_ref=source_ref,
     )
     return db.add_viewing(**{**fields, **overrides})
+
+
+def add_episode(db, user_id, source_ref="eref-1", **overrides):
+    episode_id = db.save_episode(1396, 2, 5, 47)
+    fields = dict(
+        user_id=user_id,
+        episode_id=episode_id,
+        watched_on=date(2026, 7, 5),
+        watched_on_source="body",
+        rating=None,
+        sent_at=datetime(2026, 7, 6, 0, 45),
+        source_ref=source_ref,
+    )
+    return db.add_episode_viewing(**{**fields, **overrides})
 
 
 def test_open_creates_file_and_parent_directory(tmp_path):
@@ -265,3 +291,158 @@ def test_a_connection_can_be_closed_from_another_thread(tmp_path):
     thread = threading.Thread(target=db.close)
     thread.start()
     thread.join()
+
+
+def test_saving_a_series_again_replaces_genres_and_creators(tmp_path):
+    db = Database.open(tmp_path / "w.sqlite")
+
+    db.save_series(breaking_bad())
+    db.save_series(breaking_bad(genres=((80, "Crime"),), creators=((1, "Altro"),)))
+
+    assert db.series_genres(1396) == ["Crime"]
+    assert db.series_creators(1396) == ["Altro"]
+    assert db.has_series(1396) is True
+    assert db.has_series(1) is False
+
+
+def test_save_episode_returns_a_stable_id_and_updates_runtime(tmp_path):
+    db = Database.open(tmp_path / "w.sqlite")
+    db.save_series(breaking_bad())
+
+    first = db.save_episode(1396, 2, 5, 47)
+    again = db.save_episode(1396, 2, 5, 50)
+
+    assert again == first
+    runtime = db.query("SELECT runtime_minutes FROM episode WHERE id = ?", (first,))[0]["runtime_minutes"]
+    assert runtime == 50
+
+
+def test_episode_viewing_with_same_source_ref_is_not_added_twice(tmp_path):
+    db = Database.open(tmp_path / "w.sqlite")
+    db.sync_users([MARIO])
+    db.save_series(breaking_bad())
+    user_id = db.user_id_by_whatsapp("Mario Rossi")
+
+    assert add_episode(db, user_id) is True
+    assert add_episode(db, user_id) is False
+    assert len(db.list_episode_viewings()) == 1
+    assert db.has_episode_viewing("eref-1") is True
+
+
+def test_episode_data_survives_reopening(tmp_path):
+    path = tmp_path / "w.sqlite"
+    db = Database.open(path)
+    db.sync_users([MARIO])
+    db.save_series(breaking_bad())
+    add_episode(db, db.user_id_by_whatsapp("Mario Rossi"))
+    db.commit()
+    db.close()
+
+    reopened = Database.open(path)
+
+    assert [v["title"] for v in reopened.list_episode_viewings()] == ["Breaking Bad"]
+
+
+def test_list_episode_viewings_returns_series_and_numbers(tmp_path):
+    db = Database.open(tmp_path / "w.sqlite")
+    db.sync_users([MARIO])
+    db.save_series(breaking_bad())
+    add_episode(db, db.user_id_by_whatsapp("Mario Rossi"))
+
+    rows = db.list_episode_viewings()
+
+    assert len(rows) == 1
+    assert (rows[0]["user"], rows[0]["season_number"], rows[0]["episode_number"]) == ("mario", 2, 5)
+
+
+def test_get_episode_viewing_returns_the_joined_row_or_none(tmp_path):
+    db = Database.open(tmp_path / "w.sqlite")
+    db.sync_users([MARIO])
+    db.save_series(breaking_bad())
+    add_episode(db, db.user_id_by_whatsapp("Mario Rossi"))
+
+    viewing = db.get_episode_viewing(1)
+
+    assert (viewing["user"], viewing["title"], viewing["year"], viewing["season"], viewing["episode"]) == (
+        "mario",
+        "Breaking Bad",
+        2008,
+        2,
+        5,
+    )
+    assert viewing["watched_on"] == "2026-07-05"
+    assert viewing["deleted_at"] is None
+    assert db.get_episode_viewing(99) is None
+
+
+def test_cancel_episode_viewing_marks_it_deleted_once(tmp_path):
+    db = Database.open(tmp_path / "w.sqlite")
+    db.sync_users([MARIO])
+    db.save_series(breaking_bad())
+    add_episode(db, db.user_id_by_whatsapp("Mario Rossi"))
+
+    assert db.cancel_episode_viewing(1) is True
+    assert db.cancel_episode_viewing(1) is False
+    assert db.cancel_episode_viewing(99) is False
+    assert db.get_episode_viewing(1)["deleted_at"] is not None
+    assert db.list_episode_viewings() == []
+
+
+def test_episode_same_day_check_matches_user_episode_and_date_and_ignores_deleted(tmp_path):
+    db = Database.open(tmp_path / "w.sqlite")
+    db.sync_users([MARIO, UserConfig("franco", "Franco Rossi", None)])
+    db.save_series(breaking_bad())
+    mario, franco = db.user_id_by_whatsapp("Mario Rossi"), db.user_id_by_whatsapp("Franco Rossi")
+    episode_id = db.save_episode(1396, 2, 5, 47)
+    db.add_episode_viewing(
+        user_id=mario, episode_id=episode_id, watched_on=date(2026, 7, 5), watched_on_source="body",
+        rating=None, sent_at=datetime(2026, 7, 6), source_ref="e1",
+    )
+
+    assert db.has_episode_viewing_same_day(mario, episode_id, date(2026, 7, 5)) is True
+    assert db.has_episode_viewing_same_day(mario, episode_id, date(2026, 7, 6)) is False
+    assert db.has_episode_viewing_same_day(franco, episode_id, date(2026, 7, 5)) is False
+
+    db.query("UPDATE episode_viewing SET deleted_at = '2026-08-01'")
+    assert db.has_episode_viewing_same_day(mario, episode_id, date(2026, 7, 5)) is False
+
+
+def test_set_episode_rating_and_last_episode_viewing_id(tmp_path):
+    db = Database.open(tmp_path / "w.sqlite")
+    db.sync_users([UserConfig("mario", "Mario Rossi", "1")])
+    db.save_series(breaking_bad())
+    episode_id = db.save_episode(1396, 2, 5, 47)
+    for index in (1, 2):
+        db.add_episode_viewing(
+            user_id=1, episode_id=episode_id, watched_on=date(2026, 7, index), watched_on_source="body",
+            rating=None, sent_at=datetime(2026, 7, 6), source_ref=f"e{index}",
+        )
+
+    assert db.last_episode_viewing_id(1) == 2
+    db.cancel_episode_viewing(2)
+    assert db.last_episode_viewing_id(1) == 1
+    assert db.last_episode_viewing_id(99) is None
+    assert db.set_episode_rating(1, 3.5) is True
+    assert db.get_episode_viewing(1)["rating"] == 3.5
+    assert db.set_episode_rating(99, 3.5) is False
+
+
+def test_update_episode_viewing_and_same_day_check_excluding_itself(tmp_path):
+    db = Database.open(tmp_path / "w.sqlite")
+    db.sync_users([UserConfig("mario", "Mario Rossi", "1")])
+    db.save_series(breaking_bad())
+    first = db.save_episode(1396, 2, 5, 47)
+    second = db.save_episode(1396, 2, 6, 48)
+    db.add_episode_viewing(
+        user_id=1, episode_id=first, watched_on=date(2026, 7, 1), watched_on_source="sent_at",
+        rating=3, sent_at=datetime(2026, 7, 6), source_ref="e1",
+    )
+
+    assert db.has_episode_viewing_same_day(1, first, date(2026, 7, 1)) is True
+    assert db.has_episode_viewing_same_day(1, first, date(2026, 7, 1), exclude_id=1) is False
+    assert db.update_episode_viewing(1, second, date(2026, 7, 2), "body") is True
+
+    viewing = db.get_episode_viewing(1)
+    assert (viewing["episode_id"], viewing["watched_on"], viewing["rating"]) == (second, "2026-07-02", 3)
+    assert db.query("SELECT watched_on_source FROM episode_viewing")[0]["watched_on_source"] == "body"
+    assert db.update_episode_viewing(99, second, date(2026, 7, 2), "body") is False

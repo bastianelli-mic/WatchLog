@@ -1,5 +1,15 @@
 import type { ReactNode } from "react";
-import { apiUrl, useApi, type PeriodRecord, type Stats, type StatsResponse } from "./api";
+import {
+  apiUrl,
+  useApi,
+  type MonthCount,
+  type PeriodRecord,
+  type SeriesGroup,
+  type SeriesStats,
+  type Stats,
+  type StatsResponse,
+  type Tipo,
+} from "./api";
 import { fillMonths, monthLabel } from "./chart";
 import { BarList, ColumnChart, type Column } from "./charts";
 import { formatDate, formatDuration, formatMonth, formatNumber, formatRating } from "./format";
@@ -7,16 +17,19 @@ import type { Range } from "./period";
 
 const WEEKDAYS = ["Lunedì", "Martedì", "Mercoledì", "Giovedì", "Venerdì", "Sabato", "Domenica"];
 
-export function StatsView({ user, range }: { user: string; range: Range }) {
-  const { data, error, loading } = useApi<StatsResponse>(apiUrl("/api/stats", { user, ...range }));
+export function StatsView({ user, range, tipo }: { user: string; range: Range; tipo: Tipo }) {
+  const { data, error, loading } = useApi<StatsResponse>(
+    apiUrl("/api/stats", { user, ...range, tipo: tipo === "tutto" ? undefined : tipo }),
+  );
   if (error) return <p className="notice">{error}</p>;
   if (!data) return <p className="notice muted">Caricamento…</p>;
-  const { stats, group } = data;
+  const { stats, group, series, series_group } = data;
+  const films = tipo !== "serie" && stats !== null && stats.viewings > 0;
+  const hasSeries = tipo !== "film" && series !== null && series.episodes > 0;
+  if (!films && !hasSeries) return <p className="notice muted">Nessuna visione in questo periodo.</p>;
   return (
     <div className={loading ? "dim" : undefined}>
-      {stats.viewings === 0 ? (
-        <p className="notice muted">Nessuna visione in questo periodo.</p>
-      ) : (
+      {films && stats && (
         <>
           <Tiles stats={stats} />
           <div className="cards">
@@ -126,7 +139,116 @@ export function StatsView({ user, range }: { user: string; range: Range }) {
           </div>
         </>
       )}
+      {hasSeries && series && <SeriesStatsView stats={series} group={series_group} />}
     </div>
+  );
+}
+
+function SeriesStatsView({ stats, group }: { stats: SeriesStats; group: SeriesGroup | null }) {
+  const streak = stats.longest_streak;
+  return (
+    <>
+      <div className="tiles">
+        <Tile
+          label="Episodi"
+          value={formatNumber(stats.episodes)}
+          detail={`${formatNumber(stats.distinct_series)} serie · ${formatNumber(stats.distinct_episodes)} episodi diversi`}
+        />
+        <Tile
+          label="Tempo totale"
+          value={formatDuration(stats.runtime_minutes)}
+          detail={stats.viewings_without_runtime > 0 ? `${formatNumber(stats.viewings_without_runtime)} senza durata` : undefined}
+        />
+        <Tile
+          label="Voto medio"
+          value={stats.average_rating === null ? "—" : formatRating(stats.average_rating)}
+          detail={stats.rated_viewings === 0 ? "nessun voto" : `su 5 · ${formatNumber(stats.rated_viewings)} votati`}
+        />
+        <Tile
+          label="Serie più lunga"
+          value={streak ? (streak.days === 1 ? "1 giorno" : `${streak.days} giorni`) : "—"}
+          detail={streak ? span(streak.start, streak.end) : undefined}
+        />
+      </div>
+      <div className="cards">
+        <Card title="Episodi per mese" wide>
+          <MonthChart stats={stats} />
+        </Card>
+        {group && (
+          <>
+            <Card title="Classifica utenti">
+              <BarList
+                title="Classifica utenti"
+                items={group.users.map((row) => ({
+                  key: row.name,
+                  label: row.name,
+                  value: row.episodes,
+                  display: `${episodes(row.episodes)} · ${formatDuration(row.runtime_minutes)}`,
+                }))}
+              />
+            </Card>
+            <Card title="Serie più viste">
+              <BarList
+                title="Serie più viste"
+                items={group.most_watched.map((row) => ({
+                  key: row.title,
+                  label: row.title,
+                  value: row.episodes,
+                  display: `${episodes(row.episodes)} · ${row.viewers === 1 ? "1 persona" : `${row.viewers} persone`}`,
+                }))}
+              />
+            </Card>
+          </>
+        )}
+        <Card title="Generi">
+          <BarList title="Generi" items={stats.top_genres.map(named)} />
+        </Card>
+        <Card title="Creatori">
+          <BarList title="Creatori" items={stats.top_creators.map(named)} />
+        </Card>
+        <Card title="Giorni della settimana">
+          <WeekdayChart weekdays={stats.weekdays} />
+        </Card>
+        <Card title="Decenni">
+          <BarList
+            title="Decenni"
+            items={stats.decades.map((row) => ({
+              key: String(row.decade),
+              label: decadeName(row.decade),
+              value: row.count,
+              display: formatNumber(row.count),
+            }))}
+          />
+        </Card>
+        <Card title="Record">
+          <Facts rows={stats.records.map((record) => [recordName(record), <RecordValue record={record} />])} />
+        </Card>
+        <Card title="Giorni più intensi">
+          <BarList
+            title="Giorni più intensi"
+            items={stats.busiest_days.map((row) => ({
+              key: row.day,
+              label: formatDate(row.day),
+              value: row.count,
+              display: episodes(row.count),
+            }))}
+          />
+        </Card>
+        {group && (
+          <Card title="Viste da tutti" wide>
+            {group.seen_by_all.length === 0 ? (
+              <p className="empty">Nessuna serie vista da tutti.</p>
+            ) : (
+              <ul className="chips">
+                {group.seen_by_all.map((title) => (
+                  <li key={title}>{title}</li>
+                ))}
+              </ul>
+            )}
+          </Card>
+        )}
+      </div>
+    </>
   );
 }
 
@@ -194,7 +316,7 @@ function Film({ title, minutes }: { title: string; minutes: number }) {
   );
 }
 
-function MonthChart({ stats }: { stats: Stats }) {
+function MonthChart({ stats }: { stats: { per_month: MonthCount[] } }) {
   const months = fillMonths(stats.per_month);
   const columns: Column[] = months.map((row) => ({
     key: row.month,
@@ -283,6 +405,10 @@ function named(row: { name: string; count: number }) {
 
 function visions(count: number): string {
   return count === 1 ? "1 visione" : `${formatNumber(count)} visioni`;
+}
+
+function episodes(count: number): string {
+  return count === 1 ? "1 episodio" : `${formatNumber(count)} episodi`;
 }
 
 function decadeName(decade: number): string {

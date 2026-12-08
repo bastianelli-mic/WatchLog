@@ -38,7 +38,34 @@ export interface Group {
   seen_by_all: string[];
 }
 
-export interface StatsResponse { stats: Stats; group: Group | null }
+export interface StatsResponse { stats: Stats | null; group: Group | null; series: SeriesStats | null; series_group: SeriesGroup | null }
+
+export interface SeriesStats {
+  episodes: number;
+  distinct_episodes: number;
+  distinct_series: number;
+  rewatches: number;
+  runtime_minutes: number;
+  viewings_without_runtime: number;
+  average_rating: number | null;
+  rated_viewings: number;
+  top_genres: NameCount[];
+  top_creators: NameCount[];
+  decades: DecadeCount[];
+  per_month: MonthCount[];
+  longest_streak: Streak | null;
+  weekdays: number[]; // da lunedì a domenica
+  busiest_days: DayCount[];
+  records: PeriodRecord[];
+}
+
+export interface SeriesGroup {
+  users: { name: string; episodes: number; runtime_minutes: number }[];
+  most_watched: { title: string; episodes: number; viewers: number }[];
+  seen_by_all: string[];
+}
+
+export type Tipo = "film" | "serie" | "tutto";
 
 export interface Viewing {
   id: number;
@@ -47,6 +74,8 @@ export interface Viewing {
   title: string;
   year: number | null;
   rating: number | null;
+  season: number | null;
+  episode: number | null;
 }
 
 export interface Candidate {
@@ -63,6 +92,15 @@ export interface ViewingIn {
   confirm_duplicate?: boolean;
 }
 
+export interface EpisodeIn {
+  user: string;
+  film: string;
+  watched_on?: string | null;
+  rating?: number | null;
+  series_tmdb_id?: number;
+  confirm_duplicate?: boolean;
+}
+
 export interface ViewingCreated {
   message: string;
 }
@@ -71,6 +109,7 @@ export interface ViewingPatch {
   watched_on?: string;
   film?: string;
   tmdb_id?: number;
+  series_tmdb_id?: number;
 }
 
 export interface ImportSummary {
@@ -78,9 +117,14 @@ export interface ImportSummary {
   inserted: number;
   duplicates: number;
   new_movies: number;
+  new_series: number;
   unmapped: number;
   unresolved: number;
   unresolved_viewings: number;
+  unresolved_series: number;
+  unresolved_series_viewings: number;
+  wrong_type: number;
+  missing_episodes: number;
   probable_duplicates: number;
   suspicious_dates: number;
   anomalies: number;

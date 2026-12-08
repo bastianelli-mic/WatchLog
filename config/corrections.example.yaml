@@ -5,3 +5,9 @@ corrections:
   - title: "Il Sesto Senso"
     year: 1999
     tmdb_id: 745
+
+# Stessa cosa per le serie TV: l'id si legge da themoviedb.org/tv/<id>.
+series_corrections:
+  - title: "Breaking Bad"
+    year: 2008
+    tmdb_id: 1396
